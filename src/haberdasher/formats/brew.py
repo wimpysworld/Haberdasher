@@ -1,10 +1,13 @@
-"""Homebrew casks for macOS binaries and apps, in a Git tap that the bucket serves over dumb HTTP."""
+"""Homebrew formulae and casks in a Git tap that the bucket serves over dumb HTTP."""
 
 from __future__ import annotations
 
 import plistlib
+import re
 import struct
+import tarfile
 import zipfile
+import zlib
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +35,10 @@ TAP_NAME = "wimpysworld/tap"
 _CPU = {0x01000007: "intel", 0x0100000C: "arm"}
 MH_EXECUTE = 2
 MAX_PLIST = 1024 * 1024
+MAX_FORMULA = 256 * 1024
+_FORMULA_TOP_FIELD = re.compile(r"^  (?:url|sha256|version)\s")
+_FORMULA_HOMEPAGE = re.compile(r"^  homepage\s")
+_FORMULA_CLASS = re.compile(r"^class\s+\S+\s+<\s+Formula\b")
 
 
 def macho_architectures(header: bytes) -> tuple[str, ...]:
@@ -83,6 +90,72 @@ def zip_app(path: Path) -> tuple[str, tuple[str, ...]]:
     return app, macho_architectures(header)
 
 
+def _formula_class(name: str) -> str:
+    """The Ruby class name Homebrew expects for a formula file stem."""
+    return "".join(part[:1].upper() + part[1:] for part in re.split(r"[-_+.]+", name) if part)
+
+
+def tar_formula(path: Path) -> tuple[str, str]:
+    """Read and validate the single Formula/<name>.rb file from a .homebrew.tar.gz archive."""
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            matches: list[tuple[str, tarfile.TarInfo]] = []
+            for member in archive.getmembers():
+                raw_name = member.name
+                if raw_name.startswith("/") or "\\" in raw_name or ".." in raw_name.split("/"):
+                    raise UnsupportedAsset(f"{path.name}: unsafe archive path {raw_name!r}")
+                parts = tuple(part for part in raw_name.split("/") if part not in ("", "."))
+                is_match = (
+                    len(parts) == 2 and parts[0] == "Formula" and parts[1].endswith(".rb")
+                ) or (len(parts) == 3 and parts[1] == "Formula" and parts[2].endswith(".rb"))
+                if not is_match:
+                    continue
+                if member.issym() or member.islnk() or not member.isfile():
+                    raise UnsupportedAsset(
+                        f"{path.name}: formula entry {raw_name!r} is not a regular file"
+                    )
+                matches.append((parts[-1].removesuffix(".rb"), member))
+            if len(matches) != 1:
+                raise UnsupportedAsset(
+                    f"{path.name}: expected exactly one Formula/<name>.rb file, found "
+                    f"{len(matches)}"
+                )
+            name, member = matches[0]
+            if member.size > MAX_FORMULA:
+                raise UnsupportedAsset(
+                    f"{path.name}: formula {member.name!r} exceeds {MAX_FORMULA} bytes"
+                )
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise UnsupportedAsset(f"{path.name}: formula {member.name!r} cannot be read")
+            raw = stream.read(MAX_FORMULA + 1)
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        raise UnsupportedAsset(f"{path.name}: not a valid gzip tarball") from error
+    if len(raw) > MAX_FORMULA:
+        raise UnsupportedAsset(f"{path.name}: formula {member.name!r} exceeds {MAX_FORMULA} bytes")
+    if b"\x00" in raw:
+        raise UnsupportedAsset(f"{path.name}: formula {member.name!r} contains NUL bytes")
+    try:
+        body = raw.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError as error:
+        raise UnsupportedAsset(
+            f"{path.name}: formula {member.name!r} is not valid UTF-8"
+        ) from error
+    if not mirror.valid(name, "0"):
+        raise UnsupportedAsset(f"{path.name}: invalid formula name {name!r}")
+    expected_class = _formula_class(name)
+    if (
+        re.search(rf"^class\s+{re.escape(expected_class)}\s+<\s+Formula\b", body, re.MULTILINE)
+        is None
+    ):
+        raise UnsupportedAsset(
+            f"{path.name}: formula {name!r} must declare class {expected_class} < Formula"
+        )
+    if re.search(r"^\s+def\s+install\b", body, re.MULTILINE) is None:
+        raise UnsupportedAsset(f"{path.name}: formula {name!r} must define def install")
+    return name, body
+
+
 def token(filename: str, app: str = "") -> str:
     """The cask name: the app name, or the asset name before its operating system."""
     if app:
@@ -96,6 +169,18 @@ def inspect(
 ) -> InspectedAsset:
     mirror.check(asset)
     filename = asset.source.filename
+    if filename.endswith(".homebrew.tar.gz"):
+        name, body = tar_formula(asset.local_path)
+        tag, description, _ = discovery.release_details(asset.source, runtime)
+        rel = version(tag)
+        if not mirror.valid(name, rel):
+            raise UnsupportedAsset(f"{filename}: no valid formula name or version")
+        metadata: dict[str, JSONValue] = {"formula": body}
+        if description:
+            metadata["desc"] = description
+        return InspectedAsset(
+            asset, NativeIdentity("brew", name, "any", rel), metadata, {}, "unsigned"
+        )
     app = ""
     if filename.endswith(".zip"):
         app, architectures = zip_app(asset.local_path)
@@ -113,7 +198,7 @@ def inspect(
     architecture = _architecture(architectures)
     if architecture not in policy.architectures:
         raise UnsupportedAsset(f"{filename}: unsupported architecture {architecture!r}")
-    metadata: dict[str, JSONValue] = {"desc": description}
+    metadata = {"desc": description}
     if app:
         metadata["app"] = app
     return InspectedAsset(
@@ -190,28 +275,82 @@ def cask(items: Sequence[InspectedAsset]) -> str:
     return "\n".join(lines)
 
 
+def is_formula(item: InspectedAsset) -> bool:
+    """True when the inspected Homebrew asset is a formula tarball rather than a cask."""
+    return isinstance(item.metadata.get("formula"), str)
+
+
+def formula(item: InspectedAsset) -> str:
+    """The formula text with top-level url, sha256, and version pointed at the mirrored asset."""
+    body = item.metadata.get("formula")
+    if not isinstance(body, str):
+        raise mirror.MirrorFailure("Missing formula text")
+    url = f"{PUBLIC['brew'][1]}/{quote(mirror.key(item))}"
+    mirrored = [
+        f"  url {_ruby(url)}",
+        f'  sha256 "{item.verified.sha256}"',
+        f"  version {_ruby(item.identity.version)}",
+    ]
+    stripped = [line for line in body.splitlines() if _FORMULA_TOP_FIELD.match(line) is None]
+    anchor = next(
+        (index for index, line in enumerate(stripped) if _FORMULA_HOMEPAGE.match(line)),
+        None,
+    )
+    if anchor is None:
+        anchor = next(
+            (index for index, line in enumerate(stripped) if _FORMULA_CLASS.match(line)),
+            None,
+        )
+    if anchor is None:
+        raise mirror.MirrorFailure(f"Formula {item.identity.name!r} lacks a Formula class line")
+    lines = [*stripped[: anchor + 1], *mirrored, *stripped[anchor + 1 :]]
+    return "\n".join(lines) + "\n"
+
+
+def formulae(history: Sequence[AdmittedAsset]) -> dict[str, str]:
+    """One formula per tool, for the newest published version of each."""
+    only = [item for item in history if is_formula(item.inspected)]
+    result: dict[str, str] = {}
+    for name, items in mirror.latest(only).items():
+        if len(items) != 1:
+            raise mirror.MirrorFailure(f"Formula {name} has {len(items)} assets for one version")
+        result[name] = formula(items[0])
+    return result
+
+
 def casks(history: Sequence[AdmittedAsset]) -> dict[str, str]:
     """One cask per tool, for the newest published version of each."""
-    return {name: cask(items) for name, items in mirror.latest(history).items()}
+    only = [item for item in history if not is_formula(item.inspected)]
+    return {name: cask(items) for name, items in mirror.latest(only).items()}
 
 
-def readme(names: Sequence[str]) -> str:
-    installs = "\n".join(f"brew install --cask {TAP_NAME}/{name}" for name in names)
+def readme(cask_names: Sequence[str], formula_names: Sequence[str] = ()) -> str:
+    commands = "\n".join(
+        [
+            f"brew tap {TAP_NAME} {PUBLIC['brew'][1]}/{TAP}",
+            *(f"brew install {TAP_NAME}/{name}" for name in formula_names),
+            *(f"brew install --cask {TAP_NAME}/{name}" for name in cask_names),
+        ]
+    )
     return (
         "# Wimpy's World tap\n\n"
-        "Homebrew casks for the macOS builds of projects by Martin Wimpress.\n"
+        "Homebrew formulae and casks for projects by Martin Wimpress.\n"
         f"See {PUBLIC['brew'][1]}/ for details.\n\n"
         "```sh\n"
-        f"brew tap {TAP_NAME} {PUBLIC['brew'][1]}/{TAP}\n"
-        f"{installs}\n"
+        f"{commands}\n"
         "```\n"
     )
 
 
 def files(history: Sequence[AdmittedAsset]) -> dict[str, str]:
-    """The tap files: the README and one cask per tool."""
-    tools = casks(history)
-    return {"README.md": readme(list(tools)), **{f"Casks/{n}.rb": t for n, t in tools.items()}}
+    """The tap files: the README, one formula per formula tool, and one cask per cask tool."""
+    formula_files = formulae(history)
+    cask_files = casks(history)
+    return {
+        "README.md": readme(list(cask_files), list(formula_files)),
+        **{f"Formula/{name}.rb": text for name, text in formula_files.items()},
+        **{f"Casks/{name}.rb": text for name, text in cask_files.items()},
+    }
 
 
 def validate_retained(retained: RetainedFormat, *, policy: FormatPolicy, runtime: Runtime) -> None:
@@ -230,7 +369,7 @@ def prepare(
     now: datetime,
     out: Path,
 ) -> PreparedFormat:
-    """Copy new assets, then commit every cask to the tap. Homebrew needs no signatures."""
+    """Copy new assets, then commit every formula and cask to the tap. Homebrew needs no signatures."""
     validate_retained(retained, policy=policy, runtime=runtime)
     return mirror.prepare(
         new,
@@ -238,7 +377,7 @@ def prepare(
         form="brew",
         root=TAP,
         files=files,
-        message="Update casks",
+        message="Update tap",
         runtime=runtime,
         now=now,
         out=out,

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import subprocess
+import tarfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,18 +87,44 @@ def git(*args: str, cwd: Path) -> str:
     ).stdout.strip()
 
 
+def _formula_tarball(name: str, version: str) -> bytes:
+    body = (
+        f"class {name.title().replace('-', '')} < Formula\n"
+        '  desc "A fixture formula"\n'
+        '  homepage "https://github.com/wimpysworld/fixture"\n'
+        '  url "https://example.invalid/old.tar.gz"\n'
+        '  sha256 "0000000000000000000000000000000000000000000000000000000000000000"\n'
+        f'  version "{version}"\n'
+        '  license "MIT"\n'
+        "\n"
+        "  def install\n"
+        f'    bin.install "{name}"\n'
+        "  end\n"
+        "end\n"
+    ).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        info = tarfile.TarInfo(f"{name}-{version}/Formula/{name}.rb")
+        info.size = len(body)
+        archive.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
 def test_publish_serves_a_tap_that_git_clones_over_http(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with disposable_key() as key, private_workspace() as fixtures:
         monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key.key_file))
         app = app_zip(fixtures.root / "app.zip", header=thin(ARM)).read_bytes()
+        formula_v1 = _formula_tarball("sprout-tool", "1.0.0")
         github = GitHub(
             {
                 "tool-darwin-arm64": thin(ARM),
                 "tool-darwin-amd64": thin(INTEL),
                 "tool-linux-amd64": b"\x7fELF" + bytes(60),
                 "Sidra-1.0.0-mac-arm64.zip": app,
+                "sprout-tool-1.0.0.homebrew.tar.gz": formula_v1,
+                "plain-archive-1.0.0.tar.gz": b"ignored tarball",
             }
         )
         root = fixtures.root / "store"
@@ -112,10 +140,14 @@ def test_publish_serves_a_tap_that_git_clones_over_http(
                 return publish.reconcile(config, policy, store=store, runtime=runtime, now=now)
 
         result = reconcile(datetime(2026, 11, 11, tzinfo=UTC))
-        assert result.packages == 3 and result.repositories == ("brew",)
+        assert result.packages == 4 and result.repositories == ("brew",)
         assert "tool-linux-amd64" not in github.downloads
+        assert "plain-archive-1.0.0.tar.gz" not in github.downloads
         assert (bucket / "tool/1.0.0/tool-darwin-arm64").read_bytes() == thin(ARM)
         assert (bucket / "sidra/1.0.0/Sidra-1.0.0-mac-arm64.zip").read_bytes() == app
+        assert (
+            bucket / "sprout-tool/1.0.0/sprout-tool-1.0.0.homebrew.tar.gz"
+        ).read_bytes() == formula_v1
         assert not (bucket / "keys").exists()
         assert {"index.html", "og.png", "logo.svg", state.INVENTORY_KEY} <= {
             p.name for p in bucket.iterdir()
@@ -133,29 +165,55 @@ def test_publish_serves_a_tap_that_git_clones_over_http(
         assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=clone) == "main"
         casks = sorted(path.name for path in (clone / "Casks").iterdir())
         assert casks == ["sidra.rb", "tool.rb"]
+        formula_files = sorted(path.name for path in (clone / "Formula").iterdir())
+        assert formula_files == ["sprout-tool.rb"]
         tool = (clone / "Casks/tool.rb").read_text()
         assert '    url "https://brew.wimpys.world/tool/1.0.0/tool-darwin-arm64"\n' in tool
         assert '  desc "A fixture tool"\n' in tool and "depends_on" not in tool
         sidra = (clone / "Casks/sidra.rb").read_text()
         assert '  app "Sidra.app"\n' in sidra and "  depends_on arch: :arm64\n" in sidra
-        assert "brew tap wimpysworld/tap" in (clone / "README.md").read_text()
+        sprout = (clone / "Formula/sprout-tool.rb").read_text()
+        assert (
+            '  url "https://brew.wimpys.world/sprout-tool/1.0.0/'
+            'sprout-tool-1.0.0.homebrew.tar.gz"\n'
+        ) in sprout
+        assert f'  sha256 "{hashlib.sha256(formula_v1).hexdigest()}"\n' in sprout
+        assert '  version "1.0.0"\n' in sprout
+        readme = (clone / "README.md").read_text()
+        assert "brew tap wimpysworld/tap" in readme
+        assert "brew install wimpysworld/tap/sprout-tool" in readme
+        assert "brew install --cask wimpysworld/tap/tool" in readme
         ruby = shutil.which("ruby")
         assert ruby is not None
-        for path in (clone / "Casks").iterdir():
-            subprocess.run([ruby, "-c", str(path)], check=True, capture_output=True)
+        for directory in (clone / "Casks", clone / "Formula"):
+            for path in directory.iterdir():
+                subprocess.run([ruby, "-c", str(path)], check=True, capture_output=True)
 
+        formula_v2 = _formula_tarball("sprout-tool", "1.1.0")
         github.contents["tool-darwin-arm64"] = thin(ARM) + b"v2"
         github.contents["tool-darwin-amd64"] = thin(INTEL) + b"v2"
+        del github.contents["sprout-tool-1.0.0.homebrew.tar.gz"]
+        github.contents["sprout-tool-1.1.0.homebrew.tar.gz"] = formula_v2
         RELEASE["tag_name"] = "v1.1.0"
         try:
             later = reconcile(datetime(2026, 11, 13, tzinfo=UTC))
         finally:
             RELEASE["tag_name"] = "v1.0.0"
-        assert later.packages == 2
+        assert later.packages == 3
         assert (bucket / "tool/1.0.0/tool-darwin-arm64").read_bytes() == thin(ARM)
+        assert (
+            bucket / "sprout-tool/1.0.0/sprout-tool-1.0.0.homebrew.tar.gz"
+        ).read_bytes() == formula_v1
         with serve(root / "public") as http:
             git("pull", "--quiet", "--ff-only", http.url("brew/tap.git"), "main", cwd=clone)
         assert git("rev-list", "--count", "main", cwd=clone) == "2"
         tool = (clone / "Casks/tool.rb").read_text()
         assert '  version "1.1.0"\n' in tool and "on_intel" in tool
         assert '    url "https://brew.wimpys.world/tool/1.1.0/tool-darwin-amd64"\n' in tool
+        sprout = (clone / "Formula/sprout-tool.rb").read_text()
+        assert '  version "1.1.0"\n' in sprout
+        assert (
+            '  url "https://brew.wimpys.world/sprout-tool/1.1.0/'
+            'sprout-tool-1.1.0.homebrew.tar.gz"\n'
+        ) in sprout
+        assert f'  sha256 "{hashlib.sha256(formula_v2).hexdigest()}"\n' in sprout

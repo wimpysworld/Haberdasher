@@ -27,3 +27,23 @@ jobs:
           just check-tools build test lint
       - name: Run native acceptance
         run: nix develop --no-write-lock-file --command just proof
+  brew-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: "DeterminateSystems/nix-installer-action@\
+          c5a866b6ab867e88becbed4467b93592bce69f8a" # v21
+        with:
+          determinate: true
+      - name: Set up the pinned Python environment
+        run: nix develop --no-write-lock-file --command just setup
+      - name: Run native macOS Homebrew acceptance
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          nix develop --no-write-lock-file --command \
+            .venv/bin/python -m pytest -p no:cacheprovider tests/native/test_brew_macos.py

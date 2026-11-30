@@ -1,6 +1,8 @@
 import hashlib
+import io
 import plistlib
 import struct
+import tarfile
 import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -12,6 +14,7 @@ import pytest
 from haberdasher import discovery
 from haberdasher.config import Config
 from haberdasher.core import (
+    AdmittedAsset,
     InspectedAsset,
     NativeIdentity,
     SourceAsset,
@@ -87,8 +90,10 @@ def test_zip_app_reads_the_bundle_executable(tmp_path: Path) -> None:
         ("tailor-darwin-arm64", "brew"),
         ("tailor_macos_universal", "brew"),
         ("Sidra-1.3.0-mac-arm64.zip", "brew"),
+        ("stream-sprout-1.0.0.homebrew.tar.gz", "brew"),
         ("tailor-linux-amd64", None),
         ("tailor_0.6.0_darwin_arm64.tar.gz", None),
+        ("stream-sprout-1.0.0.tar.gz", None),
         ("Sidra-1.3.0-mac-arm64.dmg", None),
         ("Sidra-1.3.0-mac-arm64.dmg.blockmap", None),
         ("latest-mac.yml", None),
@@ -256,3 +261,235 @@ def test_repository_first_run_later_commit_and_unchanged_run(runtime: Runtime) -
     parents = runtime.run(["git", f"--git-dir={repo}", "rev-list", "--parents", "-n1", later])
     assert parents.stdout.decode().split() == [later, head]
     assert set(first) - {"info/refs", "refs/heads/main"} <= set(mirror.published_files(repo))
+
+
+SAMPLE_FORMULA = """\
+class StreamSprout < Formula
+  desc "Stream helper"
+  homepage "https://github.com/wimpysworld/stream-sprout"
+  url "https://example.invalid/old.tar.gz"
+  sha256 "1111111111111111111111111111111111111111111111111111111111111111"
+  version "0.1.0"
+  license "MIT"
+
+  resource "helper" do
+    url "https://example.invalid/helper.tar.gz"
+    sha256 "2222222222222222222222222222222222222222222222222222222222222222"
+  end
+
+  def install
+    bin.install "stream-sprout"
+  end
+end
+"""
+
+
+def formula_tar(
+    entries: dict[str, bytes | tuple[str, str]],
+    *,
+    path: Path | None = None,
+) -> bytes:
+    """Build a gzip tarball from regular file bytes or (kind, linkname) entries."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for member_name, payload in entries.items():
+            info = tarfile.TarInfo(member_name)
+            if isinstance(payload, bytes):
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+            else:
+                kind, target = payload
+                info.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
+                info.linkname = target
+                archive.addfile(info)
+    data = buffer.getvalue()
+    if path is not None:
+        path.write_bytes(data)
+    return data
+
+
+def test_tar_formula_reads_depth_zero_and_depth_one_and_validates(tmp_path: Path) -> None:
+    depth_zero = tmp_path / "zero.homebrew.tar.gz"
+    formula_tar({"Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()}, path=depth_zero)
+    assert brew.tar_formula(depth_zero) == ("stream-sprout", SAMPLE_FORMULA)
+
+    depth_one = tmp_path / "one.homebrew.tar.gz"
+    formula_tar(
+        {"./stream-sprout-1.0.0/Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()},
+        path=depth_one,
+    )
+    assert brew.tar_formula(depth_one) == ("stream-sprout", SAMPLE_FORMULA)
+
+    plain = "class Quickemu < Formula\n  def install\n    bin.install 'quickemu'\n  end\nend\n"
+    quick = tmp_path / "quickemu.homebrew.tar.gz"
+    formula_tar({"quickemu-4.9.7/Formula/quickemu.rb": plain.encode()}, path=quick)
+    assert brew.tar_formula(quick) == ("quickemu", plain)
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "match"),
+    [
+        ("bad.homebrew.tar.gz", b"not a gzip tarball", "not a valid gzip tarball"),
+        (
+            "empty.homebrew.tar.gz",
+            formula_tar({"README.md": b"hi"}),
+            "expected exactly one Formula/<name>.rb",
+        ),
+        (
+            "deep.homebrew.tar.gz",
+            formula_tar({"a/b/Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()}),
+            "expected exactly one Formula/<name>.rb",
+        ),
+        (
+            "two.homebrew.tar.gz",
+            formula_tar(
+                {
+                    "Formula/stream-sprout.rb": SAMPLE_FORMULA.encode(),
+                    "Formula/other.rb": SAMPLE_FORMULA.encode(),
+                }
+            ),
+            "expected exactly one Formula/<name>.rb",
+        ),
+        (
+            "traversal.homebrew.tar.gz",
+            formula_tar(
+                {
+                    "../escape.txt": b"x",
+                    "Formula/stream-sprout.rb": SAMPLE_FORMULA.encode(),
+                }
+            ),
+            "unsafe archive path",
+        ),
+        (
+            "absolute.homebrew.tar.gz",
+            formula_tar({"/Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()}),
+            "unsafe archive path",
+        ),
+        (
+            "symlink.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": ("symlink", "other.rb")}),
+            "not a regular file",
+        ),
+        (
+            "hardlink.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": ("hardlink", "other.rb")}),
+            "not a regular file",
+        ),
+        (
+            "oversized.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": b"#" * (brew.MAX_FORMULA + 1)}),
+            "exceeds",
+        ),
+        (
+            "nul.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": b"class StreamSprout < Formula\x00\nend\n"}),
+            "NUL bytes",
+        ),
+        (
+            "nonutf8.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": b"\xff\xfe"}),
+            "not valid UTF-8",
+        ),
+        (
+            "upper.homebrew.tar.gz",
+            formula_tar({"Formula/StreamSprout.rb": SAMPLE_FORMULA.encode()}),
+            "invalid formula name",
+        ),
+        (
+            "wrongclass.homebrew.tar.gz",
+            formula_tar(
+                {
+                    "Formula/stream-sprout.rb": (
+                        b"class WrongName < Formula\n  def install\n  end\nend\n"
+                    )
+                }
+            ),
+            "must declare class StreamSprout < Formula",
+        ),
+        (
+            "noinstall.homebrew.tar.gz",
+            formula_tar({"Formula/stream-sprout.rb": b"class StreamSprout < Formula\nend\n"}),
+            "must define def install",
+        ),
+    ],
+)
+def test_tar_formula_rejects_invalid_archives(
+    tmp_path: Path, name: str, payload: bytes, match: str
+) -> None:
+    archive = tmp_path / name
+    archive.write_bytes(payload)
+    with pytest.raises(UnsupportedAsset, match=match):
+        brew.tar_formula(archive)
+
+
+def test_inspect_formula_and_rewrite_preserves_resources(tmp_path: Path) -> None:
+    tarball = formula_tar({"stream-sprout-0.6.0/Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()})
+    item = inspect(tmp_path, "stream-sprout-0.6.0.homebrew.tar.gz", tarball, 10)
+    assert item.identity == NativeIdentity("brew", "stream-sprout", "any", "0.6.0")
+    assert brew.is_formula(item)
+    assert item.metadata == {
+        "formula": SAMPLE_FORMULA,
+        "desc": 'Ready-to-wear "templates" #1',
+    }
+
+    rewritten = brew.formula(item)
+    expected_url = (
+        "https://brew.wimpys.world/stream-sprout/0.6.0/stream-sprout-0.6.0.homebrew.tar.gz"
+    )
+    assert rewritten == (
+        "class StreamSprout < Formula\n"
+        '  desc "Stream helper"\n'
+        '  homepage "https://github.com/wimpysworld/stream-sprout"\n'
+        f'  url "{expected_url}"\n'
+        f'  sha256 "{item.verified.sha256}"\n'
+        '  version "0.6.0"\n'
+        '  license "MIT"\n'
+        "\n"
+        '  resource "helper" do\n'
+        '    url "https://example.invalid/helper.tar.gz"\n'
+        '    sha256 "2222222222222222222222222222222222222222222222222222222222222222"\n'
+        "  end\n"
+        "\n"
+        "  def install\n"
+        '    bin.install "stream-sprout"\n'
+        "  end\n"
+        "end\n"
+    )
+
+    no_homepage = "class Quickemu < Formula\n  def install\n    bin.install 'quickemu'\n  end\nend"
+    quick_tar = formula_tar({"Formula/quickemu.rb": no_homepage.encode()})
+    quick_item = inspect(tmp_path, "quickemu-0.6.0.homebrew.tar.gz", quick_tar, 11)
+    assert brew.formula(quick_item).startswith(
+        "class Quickemu < Formula\n"
+        '  url "https://brew.wimpys.world/quickemu/0.6.0/quickemu-0.6.0.homebrew.tar.gz"\n'
+        f'  sha256 "{quick_item.verified.sha256}"\n'
+        '  version "0.6.0"\n'
+        "  def install\n"
+    )
+    assert brew.formula(quick_item).endswith("\n")
+
+
+def test_mixed_formulae_and_casks_files_and_readme(tmp_path: Path) -> None:
+    tarball = formula_tar({"Formula/stream-sprout.rb": SAMPLE_FORMULA.encode()})
+    formula_item = inspect(tmp_path, "stream-sprout-0.6.0.homebrew.tar.gz", tarball, 1)
+    cask_item = inspect(tmp_path, "tailor-darwin-arm64", thin(ARM), 2)
+    history = (
+        AdmittedAsset(formula_item, "preserve", "stream-sprout-any-0.6.0"),
+        AdmittedAsset(cask_item, "preserve", "tailor-arm-0.6.0"),
+    )
+    tap_files = brew.files(history)
+    assert sorted(tap_files) == [
+        "Casks/tailor.rb",
+        "Formula/stream-sprout.rb",
+        "README.md",
+    ]
+    readme = tap_files["README.md"]
+    assert "brew tap wimpysworld/tap https://brew.wimpys.world/tap.git\n" in readme
+    assert "brew install wimpysworld/tap/stream-sprout\n" in readme
+    assert "brew install --cask wimpysworld/tap/tailor\n" in readme
+    assert "brew install --cask wimpysworld/tap/stream-sprout" not in readme
+
+    gz_path = tmp_path / "pkg.homebrew.tar.gz"
+    gz_path.write_bytes(tarball)
+    ref = mirror._ref("brew", gz_path, "stream-sprout/0.6.0/pkg.homebrew.tar.gz", "package")  # pyright: ignore[reportPrivateUsage]
+    assert ref.content_type == "application/gzip"

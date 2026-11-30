@@ -161,8 +161,12 @@ def _ref(form: str, path: Path, name: str, kind: str) -> ObjectRef:
     digest, size = sha256_file(path)
     if kind == "entry":
         content_type = "text/plain; charset=utf-8"
+    elif name.endswith(".zip"):
+        content_type = "application/zip"
+    elif name.endswith(".tar.gz"):
+        content_type = "application/gzip"
     else:
-        content_type = "application/zip" if name.endswith(".zip") else "application/octet-stream"
+        content_type = "application/octet-stream"
     return ObjectRef(
         form, name, kind, size, digest, content_type, "no-cache" if kind == "entry" else IMMUTABLE
     )

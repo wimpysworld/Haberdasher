@@ -596,6 +596,7 @@ def test_project_titles_capitalise_each_hyphenated_word_and_keep_the_anchor() ->
 def test_brew_pages_name_mac_processors_and_other_pages_keep_architectures() -> None:
     assert site.architecture_labels("brew", ("arm", "intel")) == "Apple Silicon, Intel"
     assert site.architecture_labels("brew", ("universal",)) == "Apple Silicon, Intel"
+    assert site.architecture_labels("brew", ("any",)) == "Apple Silicon, Intel"
     assert site.architecture_labels("brew", ("intel",)) == "Intel"
     assert site.architecture_labels("scoop", ("arm64", "x64")) == "arm64, x64"
     history = (
@@ -604,6 +605,9 @@ def test_brew_pages_name_mac_processors_and_other_pages_keep_architectures() -> 
     )
     page = render("brew", published("brew", history, (ref("brew", "Casks/tailor.rb", 900),)))
     assert "<dt>Architectures</dt><dd>Apple Silicon, Intel</dd>" in page
+    assert "brew install --cask wimpysworld/tap/tailor" in commands(page)
+    assert "quarantine flag after install" in page
+    assert "Uninstall its packages first." in page
     card = page[page.index('<aside class="hero-card"') : page.index("</aside>")]
     assert '<span class="hero-pill">SHA-256</span>' in card
     assert "<dt>Architectures</dt><dd>2</dd>" in card
@@ -614,6 +618,51 @@ def test_brew_pages_name_mac_processors_and_other_pages_keep_architectures() -> 
     uni_page = render("brew", published("brew", universal))
     uni_card = uni_page[uni_page.index('<aside class="hero-card"') : uni_page.index("</aside>")]
     assert "<dt>Architectures</dt><dd>2</dd>" in uni_card
+
+
+def test_brew_formula_panel_omits_cask_flag_and_quarantine_note() -> None:
+    formula_body = (
+        "class Quickemu < Formula\n  def install\n    bin.install 'quickemu'\n  end\nend\n"
+    )
+    formula_only = (
+        asset(
+            "brew",
+            "quickemu",
+            "any",
+            "4.9.7",
+            {"formula": formula_body, "desc": "Quickly create VMs"},
+            repository="wimpysworld/quickemu",
+        ),
+    )
+    page = render("brew", published("brew", formula_only))
+    cmds = commands(page)
+    assert "brew install wimpysworld/tap/quickemu" in cmds
+    assert not any("--cask" in cmd for cmd in cmds)
+    assert "quarantine" not in page
+    assert "<dt>Architectures</dt><dd>Apple Silicon, Intel</dd>" in page
+    assert "Uninstall its packages first." in page
+    card = page[page.index('<aside class="hero-card"') : page.index("</aside>")]
+    assert "<dt>Architectures</dt><dd>2</dd>" in card
+
+    mixed = (
+        *formula_only,
+        asset(
+            "brew",
+            "quickgui",
+            "arm",
+            "4.9.7",
+            {"desc": "GUI for Quickemu"},
+            repository="wimpysworld/quickemu",
+        ),
+    )
+    mixed_page = render("brew", published("brew", mixed))
+    mixed_cmds = commands(mixed_page)
+    assert any(
+        "brew install wimpysworld/tap/quickemu" in cmd
+        and "brew install --cask wimpysworld/tap/quickgui" in cmd
+        for cmd in mixed_cmds
+    )
+    assert "quarantine flag after install" in mixed_page
 
 
 def test_project_links_prioritise_homepage_and_fall_back_to_github() -> None:

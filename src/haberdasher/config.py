@@ -121,7 +121,8 @@ PUBLIC: dict[str, tuple[str, str]] = {
     "nix": ("haberdasher-nix", "https://nix.wimpys.world"),
 }
 # Concrete architectures that each repository layout indexes. Every format also accepts its
-# architecture-independent packages: APT all, RPM noarch, Arch any, and Alpine noarch.
+# architecture-independent packages: APT all, RPM noarch, Arch any, Alpine noarch, and
+# Homebrew any (formulae).
 # Homebrew names the two Mac architectures, and a universal binary serves both.
 # Scoop names the Windows architectures by its manifest keys.
 ARCHITECTURES: dict[str, tuple[str, ...]] = {

@@ -16,6 +16,7 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -63,6 +64,17 @@ def set_generation_mtime(paths: Sequence[Path], generation: int) -> None:
 
 def owns_listener(pid: int, port: int) -> bool:
     """Match the child's open socket inode, not an unrelated loopback service."""
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+        if not Path(lsof).is_file():
+            raise HttpFixtureError("Listener ownership verification requires lsof on macOS")
+        result = subprocess.run(
+            [lsof, "-nP", "-a", "-p", str(pid), f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode == 0 and f"127.0.0.1:{port}" in result.stdout
     proc = Path(f"/proc/{pid}")
     if not Path("/proc/self/fd").is_dir():
         raise HttpFixtureError("Listener ownership verification requires Linux /proc")

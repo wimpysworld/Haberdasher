@@ -25,7 +25,7 @@ from haberdasher.core import (
     repository_description,
     size_text,
 )
-from haberdasher.formats import nix
+from haberdasher.formats import brew, nix
 from haberdasher.formats.apt import COMPONENT, SUITE
 from haberdasher.formats.brew import TAP, TAP_NAME
 from haberdasher.formats.flatpak import FLATHUB, FLATPAKREPO, REMOTE, TITLE
@@ -197,7 +197,34 @@ def check_command(name: str) -> str:
     return f"{fetch} {_url(name)}/keys/wimpysworld.asc | gpg --show-keys"
 
 
-def install(name: str, packages: Sequence[str]) -> list[Command]:
+def _brew_kinds(
+    history: Sequence[AdmittedAsset], repository: str = ""
+) -> tuple[set[str], set[str]]:
+    """Formula and cask names in the newest published release of each matched repository."""
+    releases: dict[str, int] = {}
+    for asset in history:
+        source = asset.inspected.verified.source
+        if repository and source.repository != repository:
+            continue
+        releases[source.repository] = max(releases.get(source.repository, 0), source.release_id)
+    formula_set: set[str] = set()
+    cask_set: set[str] = set()
+    for asset in history:
+        source = asset.inspected.verified.source
+        if releases.get(source.repository) != source.release_id:
+            continue
+        target = formula_set if brew.is_formula(asset.inspected) else cask_set
+        target.add(asset.inspected.identity.name)
+    return formula_set, cask_set
+
+
+def install(
+    name: str,
+    packages: Sequence[str],
+    *,
+    formulae: Iterable[str] = (),
+    casks: Iterable[str] = (),
+) -> list[Command]:
     """The install commands for the packages of one project."""
     names = " ".join(packages)
     match name:
@@ -213,7 +240,15 @@ def install(name: str, packages: Sequence[str]) -> list[Command]:
         case "apk":
             return [(None, f"apk add {names}")]
         case "brew":
-            return [(None, "\n".join(f"brew install --cask {TAP_NAME}/{p}" for p in packages))]
+            formula_set = set(formulae)
+            cask_set = set(casks)
+            lines: list[str] = []
+            for package in packages:
+                if package in formula_set:
+                    lines.append(f"brew install {TAP_NAME}/{package}")
+                if package in cask_set or package not in formula_set:
+                    lines.append(f"brew install --cask {TAP_NAME}/{package}")
+            return [(None, "\n".join(lines))]
         case "scoop":
             return [(None, "\n".join(f"scoop install {BUCKET}/{p}" for p in packages))]
         case _:
@@ -251,18 +286,24 @@ def steps(
         case "scoop":
             return [scoop_step(), last]
         case "brew":
+            formula_set, cask_set = _brew_kinds(history, repository)
+            commands = tuple(install("brew", packages, formulae=formula_set, casks=cask_set))
+            has_cask = any(
+                package in cask_set or package not in formula_set for package in packages
+            )
+            note = (
+                "These apps are not yet signed by Apple, so each cask removes the quarantine "
+                "flag after install."
+                if has_cask
+                else ""
+            )
             return [
                 Step(
                     "Add the tap",
                     "Homebrew clones the tap over HTTPS and checks the SHA-256 of each download.",
                     ((None, f"brew tap {TAP_NAME} {url}/{TAP}"),),
                 ),
-                Step(
-                    last.title,
-                    "These apps are not yet signed by Apple, so each cask removes the quarantine "
-                    "flag after install.",
-                    last.commands,
-                ),
+                Step(last.title, note, commands),
             ]
         case "apt":
             sources = _heredoc(
@@ -425,7 +466,7 @@ def remove(name: str, fingerprint: str) -> tuple[str, list[Command]]:
                 ],
             )
         case "brew":
-            return ("Uninstall its casks first.", [(None, f"brew untap {TAP_NAME}")])
+            return ("Uninstall its packages first.", [(None, f"brew untap {TAP_NAME}")])
         case "scoop":
             return ("Uninstall its apps first.", [(None, f"scoop bucket rm {BUCKET}")])
         case "nix":
@@ -722,8 +763,9 @@ def _names(project: Project) -> list[str]:
     return list(dict.fromkeys(package for package, _, _ in project.packages))
 
 
-# Homebrew names Mac processors arm and intel, and a fat binary universal.
+# Homebrew names Mac processors arm and intel, a fat binary universal, and a formula any.
 _MAC_PROCESSORS = {
+    "any": ("Apple Silicon", "Intel"),
     "arm": ("Apple Silicon",),
     "intel": ("Intel",),
     "universal": ("Apple Silicon", "Intel"),

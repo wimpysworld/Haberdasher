@@ -61,6 +61,7 @@ PACKAGE_SUFFIXES = (
     (".apk", "apk"),
     (".flatpak", "flatpak"),
     (".exe", "scoop"),
+    (".homebrew.tar.gz", "brew"),
     (".zip", "brew"),
 )
 # A bare macOS binary has no file extension and names its operating system after the tool.
