@@ -18,10 +18,11 @@ def document(tmp_path: Path, value: str) -> Path:
     return path
 
 
-def test_existing_config_is_one_line_and_settings_are_code_defaults() -> None:
-    text = Path("haberdasher.yaml").read_text()
-    assert text.startswith("sources: [") and text.endswith("]\n") and text.count("\n") == 1
-    sources = tuple(text.removeprefix("sources: [").removesuffix("]\n").split(", "))
+def test_existing_config_is_sources_list_and_settings_are_code_defaults() -> None:
+    lines = Path("haberdasher.yaml").read_text().splitlines()
+    assert lines[0] == "sources:" and len(lines) > 1
+    assert all(line.startswith("  - ") for line in lines[1:])
+    sources = tuple(line.removeprefix("  - ") for line in lines[1:])
     assert sources[0] == "wimpysworld/tailor"
     config = load_config(Path("haberdasher.yaml"))
     assert config == Config(sources)

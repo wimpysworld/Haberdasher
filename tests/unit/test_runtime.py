@@ -327,13 +327,18 @@ def test_close_cleans_only_owned_socketdir(
         runtime.run([sys.executable])
 
 
-def test_private_parent_guards(tmp_path: Path) -> None:
+def test_private_parent_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     link = tmp_path / "link"
     link.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError), private_workspace(link):
         pass
     with pytest.raises(ValueError), private_workspace(Path.cwd()):
         pass
+    # Default system temp roots (such as macOS /tmp -> /private/tmp) resolve safely.
+    monkeypatch.setattr("haberdasher.runtime.tempfile.gettempdir", lambda: str(link))
+    with private_workspace() as runtime:
+        assert runtime.root.is_dir()
+        assert runtime.root.parent in {tmp_path.resolve(), Path("/tmp").resolve()}
 
 
 def test_help_and_collection_need_no_credentials() -> None:

@@ -316,7 +316,7 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
 def private_workspace(parent: Path | None = None) -> Generator[Runtime]:
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeFailure("Private workspaces require the main thread for signal cleanup")
-    base = (parent or Path(tempfile.gettempdir())).absolute()
+    base = parent.absolute() if parent is not None else Path(tempfile.gettempdir()).resolve()
     safe_path(base, "validation")
     if not base.is_dir() or base == Path("/nix/store") or Path("/nix/store") in base.parents:
         raise ValueError("Invalid private workspace parent")
@@ -324,7 +324,7 @@ def private_workspace(parent: Path | None = None) -> Generator[Runtime]:
         raise ValueError("Private workspaces must be outside a checkout")
     socket = base / "haberdasher-XXXXXXXX" / "gnupg/S.gpg-agent.browser"
     if len(os.fsencode(socket)) >= 107:
-        base = Path("/tmp")  # noqa: S108 - mkdtemp creates an exclusive private child.
+        base = Path("/tmp").resolve()  # noqa: S108 - mkdtemp creates an exclusive private child.
     mask = os.umask(0o077)
     handlers = {
         sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
