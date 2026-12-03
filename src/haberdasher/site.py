@@ -299,9 +299,10 @@ def steps(
             )
             return [
                 Step(
-                    "Add the tap",
-                    "Homebrew clones the tap over HTTPS and checks the SHA-256 of each download.",
-                    ((None, f"brew tap {TAP_NAME} {url}/{TAP}"),),
+                    "Add and trust the tap",
+                    "Homebrew clones the tap over HTTPS, checks the SHA-256 of each download, "
+                    "and requires trusting third-party taps since Homebrew 6.",
+                    ((None, f"brew tap {TAP_NAME} {url}/{TAP}\nbrew trust {TAP_NAME}"),),
                 ),
                 Step(last.title, note, commands),
             ]

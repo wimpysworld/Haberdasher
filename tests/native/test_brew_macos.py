@@ -129,6 +129,7 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
 
             try:
                 run_brew("tap", tap, http.url("brew/tap.git"))
+                run_brew("trust", tap)
 
                 info = run_brew("info", f"{tap}/sample-tool")
                 assert "sample-tool" in info.stdout and "1.0.0" in info.stdout
@@ -158,4 +159,5 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
             finally:
                 run_brew("uninstall", "--force", "sample-tool", check=False)
                 run_brew("uninstall", "--cask", "--force", "sample-bin", check=False)
+                run_brew("untrust", tap, check=False)
                 run_brew("untap", "--force", tap, check=False)

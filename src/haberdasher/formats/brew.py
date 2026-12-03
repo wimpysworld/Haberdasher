@@ -328,6 +328,7 @@ def readme(cask_names: Sequence[str], formula_names: Sequence[str] = ()) -> str:
     commands = "\n".join(
         [
             f"brew tap {TAP_NAME} {PUBLIC['brew'][1]}/{TAP}",
+            f"brew trust {TAP_NAME}",
             *(f"brew install {TAP_NAME}/{name}" for name in formula_names),
             *(f"brew install --cask {TAP_NAME}/{name}" for name in cask_names),
         ]
