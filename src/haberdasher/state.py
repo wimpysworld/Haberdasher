@@ -157,7 +157,9 @@ def parse(data: bytes) -> dict[str, JSONValue]:
 
 def write_object(store: Store, ref: ObjectRef, data: bytes, expected: str | None) -> WriteReceipt:
     """Create an absent object, or replace it on the expected ETag."""
-    with tempfile.TemporaryDirectory(prefix="hd-state-") as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix="hd-state-", dir=Path(tempfile.gettempdir()).resolve()
+    ) as temporary:
         path = Path(temporary) / "object"
         atomic_write(path, data)
         if expected is None:

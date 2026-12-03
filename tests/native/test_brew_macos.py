@@ -81,13 +81,19 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
     env = _brew_env()
 
     def run_brew(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        result = subprocess.run(
             [brew_bin, *args],
-            check=check,
+            check=False,
             capture_output=True,
             text=True,
             env=env,
         )
+        if check and result.returncode != 0:
+            raise AssertionError(
+                f"brew {' '.join(args)} failed ({result.returncode}):\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+        return result
 
     tap = f"wimpysworld/ci-{secrets.token_hex(4)}"
     with disposable_key() as key, private_workspace() as fixtures:
