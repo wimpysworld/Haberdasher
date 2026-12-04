@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from haberdasher.config import (
     MAX_BYTES,
@@ -20,6 +21,9 @@ def document(tmp_path: Path, value: str) -> Path:
 
 def test_existing_config_is_sources_list_and_settings_are_code_defaults() -> None:
     config = load_config(Path("haberdasher.yaml"))
+    parsed = yaml.safe_load(Path("haberdasher.yaml").read_text())
+    assert isinstance(parsed, dict)
+    assert list(config.sources) == parsed["sources"]
     assert "wimpysworld/tailor" in config.sources
     assert PUBLIC == {
         "apt": ("haberdasher-apt", "https://apt.wimpys.world"),
