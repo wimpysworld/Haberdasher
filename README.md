@@ -1,4 +1,8 @@
-# Haberdasher
+<!-- tailor:social-header:start -->
+<p align="center">
+  <a href="https://apt.wimpys.world"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/hero-dark.svg"><img src="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/hero-light.svg" alt="Haberdasher"></picture></a>
+</p>
+<!-- tailor:social-header:end -->
 
 I built Haberdasher to publish my own software. It takes prebuilt packages from the GitHub "Latest" release of each repository I list and publishes them into signed APT, RPM, Arch, Alpine, and Flatpak repositories, plus a Homebrew tap and a Scoop bucket, on Cloudflare R2. It also builds each project's own Nix flake at the release tag into a signed Nix binary cache. Apart from that cache, it is not a package builder.
 
@@ -55,6 +59,12 @@ The Homebrew tap and the Scoop bucket are not signed. They rely on HTTPS and on 
 
 [Client setup](docs/clients.md) shows how to trust the key and add each repository.
 
+<!-- tailor:social-sponsors:start -->
+<p align="center">
+  <a href="https://github.com/sponsors/flexiondotorg"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/sponsors-dark.svg"><img src="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/sponsors-light.svg" alt="Haberdasher sponsors"></picture></a>
+</p>
+<!-- tailor:social-sponsors:end -->
+
 ## Credentials and signing keys
 
 Haberdasher reads credentials only from the runtime environment:
@@ -94,3 +104,9 @@ Haberdasher needs Python 3.14 or later and PyYAML with the LibYAML `CSafeLoader`
 ## Licence
 
 Haberdasher is licensed under the [Blue Oak Model License 1.0.0](LICENSE). Because this is a personal tool, GitHub issues are disabled and I am not taking general-purpose feature requests. Use the Just recipes above for local changes, and see [CONTRIBUTING.md](CONTRIBUTING.md) for repository conventions.
+
+<!-- tailor:social-footer:start -->
+<p align="center">
+  <a href="https://tailor.wimpys.world"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/footer-dark.svg"><img src="https://raw.githubusercontent.com/wimpysworld/Haberdasher/social-assets/footer-light.svg" alt="Fitted by Tailor"></picture></a>
+</p>
+<!-- tailor:social-footer:end -->
