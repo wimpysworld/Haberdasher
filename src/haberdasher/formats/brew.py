@@ -26,6 +26,7 @@ from haberdasher.core import (
     VerifiedAsset,
 )
 from haberdasher.formats import mirror
+from haberdasher.formats.mirror import compare as compare
 from haberdasher.formats.mirror import version
 from haberdasher.runtime import Runtime
 from haberdasher.signing import SigningSession
@@ -55,10 +56,6 @@ def macho_architectures(header: bytes) -> tuple[str, ...]:
         cpus = {struct.unpack(">I", header[8 + 20 * i : 12 + 20 * i])[0] for i in range(count)}
         return tuple(sorted(_CPU[cpu] for cpu in cpus if cpu in _CPU))
     return ()
-
-
-def _architecture(architectures: Sequence[str]) -> str:
-    return architectures[0] if len(architectures) == 1 else "universal"
 
 
 def zip_app(path: Path) -> tuple[str, tuple[str, ...]]:
@@ -128,11 +125,9 @@ def tar_formula(path: Path) -> tuple[str, str]:
             stream = archive.extractfile(member)
             if stream is None:
                 raise UnsupportedAsset(f"{path.name}: formula {member.name!r} cannot be read")
-            raw = stream.read(MAX_FORMULA + 1)
+            raw = stream.read()
     except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
         raise UnsupportedAsset(f"{path.name}: not a valid gzip tarball") from error
-    if len(raw) > MAX_FORMULA:
-        raise UnsupportedAsset(f"{path.name}: formula {member.name!r} exceeds {MAX_FORMULA} bytes")
     if b"\x00" in raw:
         raise UnsupportedAsset(f"{path.name}: formula {member.name!r} contains NUL bytes")
     try:
@@ -195,7 +190,7 @@ def inspect(
     tag, description, _ = discovery.release_details(asset.source, runtime)
     if not mirror.valid(name, version(tag)):
         raise UnsupportedAsset(f"{filename}: no valid cask name or version")
-    architecture = _architecture(architectures)
+    architecture = architectures[0] if len(architectures) == 1 else "universal"
     if architecture not in policy.architectures:
         raise UnsupportedAsset(f"{filename}: unsupported architecture {architecture!r}")
     metadata = {"desc": description}
@@ -204,16 +199,6 @@ def inspect(
     return InspectedAsset(
         asset, NativeIdentity("brew", name, architecture, version(tag)), metadata, {}, "unsigned"
     )
-
-
-def compare(left: NativeIdentity, right: NativeIdentity, *, runtime: Runtime) -> int | None:
-    same = (left.format, left.name, left.architecture, left.version) == (
-        right.format,
-        right.name,
-        right.architecture,
-        right.version,
-    )
-    return 0 if same else None
 
 
 def _ruby(value: str) -> str:
@@ -234,9 +219,8 @@ def cask(items: Sequence[InspectedAsset]) -> str:
         url = f"{PUBLIC['brew'][1]}/{quote(mirror.key(item))}"
         return [f'{indent}sha256 "{item.verified.sha256}"', f"{indent}url {_ruby(url)}"]
 
-    def binary(item: InspectedAsset, indent: str) -> list[str]:
-        filename = item.verified.source.filename
-        return [] if app else [f"{indent}binary {_ruby(filename)}, target: {_ruby(name)}"]
+    def binary(item: InspectedAsset, indent: str) -> str:
+        return f"{indent}binary {_ruby(item.verified.source.filename)}, target: {_ruby(name)}"
 
     lines = [f"cask {_ruby(name)} do", f"  version {_ruby(release)}", ""]
     universal = architectures.get("universal")
@@ -249,7 +233,7 @@ def cask(items: Sequence[InspectedAsset]) -> str:
                 lines += [
                     f"  on_{architecture} do",
                     *source(item, "    "),
-                    *(["", *binary(item, "    ")] if not app else []),
+                    *(["", binary(item, "    ")] if not app else []),
                     "  end",
                 ]
     lines += ["", f"  name {_ruby(app.removesuffix('.app') if app else name)}"]
@@ -262,7 +246,7 @@ def cask(items: Sequence[InspectedAsset]) -> str:
     if app:
         lines += ["", f"  app {_ruby(app)}"]
     elif universal is not None:
-        lines += ["", *binary(universal, "  ")]
+        lines += ["", binary(universal, "  ")]
     target = f"{{{{appdir}}}}/{app}" if app else "{{staged_path}}"
     lines += [
         "",

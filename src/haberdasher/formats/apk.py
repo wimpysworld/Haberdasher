@@ -45,8 +45,8 @@ class ApkFailure(ValueError):
     pass
 
 
-def _run(runtime: Runtime, argv: Sequence[str], *, data: bytes | None = None) -> bytes:
-    result = runtime.run(argv, input=data)
+def _run(runtime: Runtime, argv: Sequence[str]) -> bytes:
+    result = runtime.run(argv)
     if result.returncode:
         raise ApkFailure(f"Native APK command failed: {argv[0]}")
     return result.stdout
@@ -240,7 +240,6 @@ def inspect(
                 f"{asset.source.filename}: unsupported APK architecture {arch!r}"
             )
         identity = NativeIdentity("apk", name, arch, version)
-        _filename(identity)
         _control(info, identity)
         _run(runtime, ["apk", "version", "--check", version])
         _check(asset.local_path, asset.sha256, asset.size)

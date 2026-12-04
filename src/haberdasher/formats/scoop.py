@@ -25,6 +25,7 @@ from haberdasher.core import (
     VerifiedAsset,
 )
 from haberdasher.formats import mirror
+from haberdasher.formats.mirror import compare as compare
 from haberdasher.formats.mirror import version
 from haberdasher.runtime import Runtime
 from haberdasher.signing import SigningSession
@@ -166,16 +167,6 @@ def inspect(
     )
 
 
-def compare(left: NativeIdentity, right: NativeIdentity, *, runtime: Runtime) -> int | None:
-    same = (left.format, left.name, left.architecture, left.version) == (
-        right.format,
-        right.name,
-        right.architecture,
-        right.version,
-    )
-    return 0 if same else None
-
-
 def manifest(items: Sequence[InspectedAsset]) -> str:
     """The manifest JSON for the assets of one tool version."""
     first = items[0]
@@ -204,11 +195,6 @@ def manifest(items: Sequence[InspectedAsset]) -> str:
     return json.dumps(data, indent=4) + "\n"
 
 
-def manifests(history: Sequence[AdmittedAsset]) -> dict[str, str]:
-    """One manifest per tool, for the newest published version of each."""
-    return {name: manifest(items) for name, items in mirror.latest(history).items()}
-
-
 def readme(names: Sequence[str]) -> str:
     installs = "\n".join(f"scoop install {BUCKET}/{name}" for name in names)
     return (
@@ -224,7 +210,7 @@ def readme(names: Sequence[str]) -> str:
 
 def files(history: Sequence[AdmittedAsset]) -> dict[str, str]:
     """The bucket files: the README and one manifest per tool."""
-    tools = manifests(history)
+    tools = {name: manifest(items) for name, items in mirror.latest(history).items()}
     return {"README.md": readme(list(tools)), **{f"bucket/{n}.json": t for n, t in tools.items()}}
 
 
