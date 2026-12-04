@@ -12,7 +12,7 @@ mcp:
   playwright: false
 
 repository:
-  description: "Purveyor of fine Linux packages from GitHub Releases 🎩"
+  description: "Purveyor of fine packages from GitHub Releases 🎩"
   homepage: https://apt.wimpys.world
   has_wiki: false
   has_discussions: false
@@ -170,6 +170,7 @@ social:
   theme: dark
   accent: "#F0CB78"
   background: "#182E26"
+  platforms: "Linux · macOS · Windows"
   og:
     output: pages/og.png
     include_preview: false

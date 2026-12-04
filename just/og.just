@@ -18,7 +18,8 @@ og *args:
         --accent '#F0CB78'
         --background '#182E26'
         --title 'Haberdasher'
-        --tagline 'Purveyor of fine Linux packages from GitHub Releases'
+        --tagline 'Purveyor of fine packages from GitHub Releases'
         --footer 'apt.wimpys.world'
+        --platforms 'Linux · macOS · Windows'
     )
     exec tailor-og ${args[@]+"${args[@]}"} "$@"
