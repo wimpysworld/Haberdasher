@@ -319,7 +319,11 @@ def test_prepared_accepts_verified_relocated_copies(
     [
         "native-bytes",
         "output-bytes",
+        "native-size",
+        "output-size",
         "key",
+        "ref",
+        "size",
         "order",
         "ordinal",
         "closure",
@@ -336,13 +340,13 @@ def test_prepared_relocated_copies_fail_closed(
     prepared = relocated
     output = prepared.outputs[0]
     files = flatpak._mapping(prepared.retained.metadata["files"])
-    if change in {"native-bytes", "output-bytes"}:
+    if change in {"native-bytes", "output-bytes", "native-size", "output-size"}:
         path = (
             Path(flatpak._string(files[output.ref.key]))
-            if change == "native-bytes"
+            if change.startswith("native")
             else output.local_path
         )
-        path.write_bytes(b"x" * output.ref.size)
+        path.write_bytes(b"x" * output.ref.size if change.endswith("bytes") else b"short")
     elif change in {"native-symlink", "output-symlink"}:
         link = runtime.root / "link"
         if change == "native-symlink":
@@ -353,8 +357,14 @@ def test_prepared_relocated_copies_fail_closed(
             prepared = replace(
                 prepared, outputs=(replace(output, local_path=link), *prepared.outputs[1:])
             )
-    elif change == "key":
-        ref = replace(output.ref, key="summary.sig")
+    elif change in {"key", "ref", "size"}:
+        ref = (
+            replace(output.ref, key="summary.sig")
+            if change == "key"
+            else replace(output.ref, content_type="text/plain")
+            if change == "ref"
+            else replace(output.ref, size=output.ref.size + 1)
+        )
         prepared = replace(prepared, outputs=(replace(output, ref=ref), *prepared.outputs[1:]))
     elif change == "order":
         prepared = replace(
