@@ -23,6 +23,7 @@ from haberdasher.core import (
     RetainedFormat,
     UnsupportedAsset,
     VerifiedAsset,
+    safe_key,
 )
 from haberdasher.formats import mirror
 from haberdasher.formats.mirror import compare as compare
@@ -93,6 +94,21 @@ def _executable(stream: IO[bytes]) -> tuple[str, bool]:
     return architecture, pe_gui(header)
 
 
+def _safe_zip_member(info: zipfile.ZipInfo) -> bool:
+    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+        return False
+    name = info.filename
+    if ":" in name:
+        return False
+    target = name[:-1] if info.is_dir() else name
+    if not target:
+        return False
+    try:
+        return safe_key(target) == target
+    except ValueError:
+        return False
+
+
 def zip_exe(path: Path, app: str) -> tuple[str, str, bool]:
     """The app's .exe file in a zip file, its architecture, and whether it is a GUI app.
 
@@ -100,14 +116,17 @@ def zip_exe(path: Path, app: str) -> tuple[str, str, bool]:
     """
     try:
         with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            if not all(_safe_zip_member(info) for info in infos):
+                return "", "", False
             exes = [
                 info
-                for info in archive.infolist()
+                for info in infos
                 if not info.is_dir() and info.filename.lower().endswith(".exe")
             ]
             named = [info for info in exes if exe_name(info.filename).lower() == app.lower()]
             choice = named if len(named) == 1 else exes
-            if len(choice) != 1:
+            if len(choice) != 1 or exe_name(choice[0].filename) in {"", ".", ".."}:
                 return "", "", False
             with archive.open(choice[0]) as stream:
                 return choice[0].filename, *_executable(stream)
