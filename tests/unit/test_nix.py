@@ -44,8 +44,8 @@ def fake(runtime: Runtime, handler: Handler) -> list[list[str]]:
             return real(argv, **kwargs)  # type: ignore[arg-type]
         assert list(argv[: len(prefix)]) == prefix
         subcommand = list(argv[len(prefix) :])
-        if subcommand[:2] == ["eval", "--option"]:
-            assert subcommand[2:4] == ["allow-import-from-derivation", "false"]
+        if subcommand[:1] == ["eval"] and "--apply" in subcommand:
+            assert subcommand[1:4] == ["--option", "allow-import-from-derivation", "false"]
             subcommand = ["eval", *subcommand[4:]]
         calls.append(subcommand)
         if "builtins.currentSystem" in argv:
