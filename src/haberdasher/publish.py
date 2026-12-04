@@ -634,13 +634,11 @@ def _reconcile(
                 all_rejected = prior_rejected | rejected[name]
                 if name == "nix" and nix_built is not None and nix_retained is not None:
                     built = nix.prepare(
-                        flakes,
+                        nix_built,
                         nix_retained,
                         runtime=runtime,
                         signer=signer,
                         out=root / name,
-                        report=report,
-                        built=nix_built,
                     )
                     if built.retained is not nix_retained:
                         _check_writes(nix_retained, built)

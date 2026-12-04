@@ -545,20 +545,16 @@ def build(
 
 
 def prepare(
-    new: Sequence[Package],
+    built: Built,
     retained: RetainedFormat,
     *,
     runtime: Runtime,
     signer: SigningSession,
     out: Path,
-    report: Report = quiet,
-    skipped: list[str] | None = None,
-    built: Built | None = None,
 ) -> PreparedFormat:
-    """Build each new package, then sign the store paths that cache.nixos.org does not serve.
+    """Sign the built store paths that cache.nixos.org does not serve.
 
-    A package whose build fails is skipped with its bounded stderr diagnostics, and the run
-    continues. Without a built package, the retained state is returned unchanged.
+    Without a built package, the retained state is returned unchanged.
     """
     state = current(retained)
     validate_retained(state)
@@ -568,8 +564,6 @@ def prepare(
     cache = safe_path(out, "cache")
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     old_refs = {ref.key: ref for ref in state.objects}
-    if built is None:
-        built = build(new, state, runtime=runtime, report=report, skipped=skipped)
     if not built.packages:
         return PreparedFormat("nix", retained, (), retained.objects)
     secret_key, public_key_file, public_value = signer.nix_key()
