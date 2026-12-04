@@ -416,7 +416,7 @@ def key_fingerprint(runtime: Runtime) -> str | None:
     if not (os.environ.get("HD_SIGNING_KEY_FILE") or os.environ.get("HD_SIGNING_KEY")):
         return None
     data = _input(None, None)
-    with private_workspace(runtime.root / "tmp") as workspace:
+    with private_workspace(runtime.root) as workspace:
         home = str(workspace.root / "gnupg")
         listing = _checked(
             workspace,
@@ -437,7 +437,7 @@ def signing_session(
     if re.fullmatch(r"[A-F0-9]{40}", expected_fingerprint) is None:
         raise ValueError("Expected an uppercase primary fingerprint")
     data = _input(key_file, key_data)
-    with private_workspace(runtime.root / "tmp") as workspace:
+    with private_workspace(runtime.root) as workspace:
         session = SigningSession(runtime, workspace.root / "gnupg", expected_fingerprint)
         try:
             session._gpg("--import", data=data)  # pyright: ignore[reportPrivateUsage]

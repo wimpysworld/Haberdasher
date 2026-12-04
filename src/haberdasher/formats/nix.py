@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import cast
@@ -103,7 +103,18 @@ class Package:
 
 
 def _command(*args: str) -> list[str]:
-    return ["nix", "--extra-experimental-features", "nix-command flakes", *args]
+    return [
+        "nix",
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "--option",
+        "accept-flake-config",
+        "false",
+        "--option",
+        "require-sigs",
+        "true",
+        *args,
+    ]
 
 
 def _nix(runtime: Runtime, *args: str) -> bytes:
@@ -242,7 +253,17 @@ def current(retained: RetainedFormat) -> RetainedFormat:
 def _evaluate(flake: str, system: str, runtime: Runtime) -> dict[str, JSONValue] | str:
     """The packages of a flake for one system, or the reason that it has none."""
     result = runtime.run(
-        _command("eval", "--json", f"{flake}#packages.{system}", "--apply", _APPLY), timeout=600
+        _command(
+            "eval",
+            "--option",
+            "allow-import-from-derivation",
+            "false",
+            "--json",
+            f"{flake}#packages.{system}",
+            "--apply",
+            _APPLY,
+        ),
+        timeout=600,
     )
     if result.returncode:
         detail = result.stderr.decode(errors="replace")
@@ -413,8 +434,8 @@ def _closure(
 
 def _export(
     runtime: Runtime,
-    exports: set[str],
-    stubs: dict[str, dict[str, JSONValue]],
+    exports: Collection[str],
+    stubs: Mapping[str, dict[str, JSONValue]],
     cache: Path,
     secret_key: Path,
     public_value: str,
@@ -466,28 +487,26 @@ def _build_error_lines(stderr: bytes) -> list[str]:
     return bounded
 
 
-def prepare(
+@dataclass(frozen=True)
+class Built:
+    """Built Nix packages and the store paths to export, before signing keys are loaded."""
+
+    packages: tuple[Package, ...]
+    exports: frozenset[str]
+    stubs: Mapping[str, dict[str, JSONValue]]
+
+
+def build(
     new: Sequence[Package],
     retained: RetainedFormat,
     *,
     runtime: Runtime,
-    signer: SigningSession,
-    out: Path,
     report: Report = quiet,
     skipped: list[str] | None = None,
-) -> PreparedFormat:
-    """Build each new package, then sign the store paths that cache.nixos.org does not serve.
-
-    A package whose build fails is skipped with its bounded stderr diagnostics, and the run
-    continues. Without a built package, the retained state is returned unchanged.
-    """
+) -> Built:
+    """Build each new package and collect its closure without loading signing keys."""
     state = current(retained)
     validate_retained(state)
-    if state.metadata.get("fingerprint") not in (None, signer.fingerprint):
-        raise NixFailure("Nix signing primary changed without a trust transition")
-    out = safe_path(out, "validation").parent
-    cache = safe_path(out, "cache")
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     old_refs = {ref.key: ref for ref in state.objects}
     exports: set[str] = set()
     stubs: dict[str, dict[str, JSONValue]] = {}
@@ -522,13 +541,42 @@ def prepare(
         paths, entries = _closure(runtime, item.path, set(old_refs))
         exports |= paths
         stubs.update(entries)
-    if not built:
+    return Built(tuple(built), frozenset(exports), stubs)
+
+
+def prepare(
+    new: Sequence[Package],
+    retained: RetainedFormat,
+    *,
+    runtime: Runtime,
+    signer: SigningSession,
+    out: Path,
+    report: Report = quiet,
+    skipped: list[str] | None = None,
+    built: Built | None = None,
+) -> PreparedFormat:
+    """Build each new package, then sign the store paths that cache.nixos.org does not serve.
+
+    A package whose build fails is skipped with its bounded stderr diagnostics, and the run
+    continues. Without a built package, the retained state is returned unchanged.
+    """
+    state = current(retained)
+    validate_retained(state)
+    if state.metadata.get("fingerprint") not in (None, signer.fingerprint):
+        raise NixFailure("Nix signing primary changed without a trust transition")
+    out = safe_path(out, "validation").parent
+    cache = safe_path(out, "cache")
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    old_refs = {ref.key: ref for ref in state.objects}
+    if built is None:
+        built = build(new, state, runtime=runtime, report=report, skipped=skipped)
+    if not built.packages:
         return PreparedFormat("nix", retained, (), retained.objects)
     secret_key, public_key_file, public_value = signer.nix_key()
     if state.metadata.get("public_key") not in (None, public_value):
         raise NixFailure("Derived Nix public key changed without a trust transition")
-    if exports:
-        _export(runtime, exports, stubs, cache, secret_key, public_value)
+    if built.exports:
+        _export(runtime, built.exports, built.stubs, cache, secret_key, public_value)
     atomic_write(safe_path(cache, CACHE_INFO_KEY), CACHE_INFO)
     staged: dict[str, Path] = {}
     for path in sorted(cache.rglob("*")):
@@ -566,8 +614,8 @@ def prepare(
         )
     # A rebuild of a release from another commit replaces its package record. The objects of
     # the earlier store path stay in the bucket.
-    replaced = {item.identity for item in built}
-    items = [*(item for item in published(state) if item.identity not in replaced), *built]
+    replaced = {item.identity for item in built.packages}
+    items = [*(item for item in published(state) if item.identity not in replaced), *built.packages]
     metadata: dict[str, JSONValue] = {
         "public_key": public_value,
         "fingerprint": signer.fingerprint,

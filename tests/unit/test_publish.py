@@ -1063,15 +1063,28 @@ def test_failed_nix_build_warns_without_blocking_other_formats(
         b"            got:    sha256-NEW=\n"
     )
 
+    events: list[str] = []
+
+    @contextmanager
+    def tracked_signing(
+        runtime: Runtime, *, expected_fingerprint: str
+    ) -> Generator[SigningSession]:
+        events.append("signing-enter")
+        yield cast(SigningSession, SignerDouble())
+
     def fake_run(argv: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if argv[0] == "nix" and "build" in argv:
+            events.append("nix-build")
         return subprocess.CompletedProcess(list(argv), 1, b"", stderr)
 
+    monkeypatch.setattr(publish, "signing_session", tracked_signing)
     monkeypatch.setattr(nix, "targets", fake_targets)
     monkeypatch.setattr(nix, "pending", fake_pending)
     monkeypatch.setattr(fixture.runtime, "run", fake_run)
 
     lines: list[str] = []
     result = fixture.run(lines.append)
+    assert events == ["nix-build", "signing-enter"]
     assert result.changed is True
     assert result.packages == 1
     assert result.repositories == ("arch", "nix")

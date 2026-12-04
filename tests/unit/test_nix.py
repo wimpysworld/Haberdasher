@@ -34,14 +34,23 @@ def fake(runtime: Runtime, handler: Handler) -> list[list[str]]:
     """Answer each nix command from the handler, and record it."""
     calls: list[list[str]] = []
     real = runtime.run
+    prefix = nix._command()  # pyright: ignore[reportPrivateUsage]
+    assert "--option" in prefix
+    assert prefix[prefix.index("accept-flake-config") + 1] == "false"
+    assert prefix[prefix.index("require-sigs") + 1] == "true"
 
     def run(argv: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         if argv[0] != "nix":
             return real(argv, **kwargs)  # type: ignore[arg-type]
-        calls.append(list(argv[3:]))
+        assert list(argv[: len(prefix)]) == prefix
+        subcommand = list(argv[len(prefix) :])
+        if subcommand[:2] == ["eval", "--option"]:
+            assert subcommand[2:4] == ["allow-import-from-derivation", "false"]
+            subcommand = ["eval", *subcommand[4:]]
+        calls.append(subcommand)
         if "builtins.currentSystem" in argv:
             return done(argv, b"x86_64-linux")
-        result = handler(argv[3:])
+        result = handler(subcommand)
         if result is None:
             raise AssertionError(f"Unexpected nix command: {argv}")
         return result

@@ -608,32 +608,42 @@ def _reconcile(
         if fingerprint is None:
             raise ValueError("Publication requires the expected signing fingerprint")
         skipped_nix: list[str] = []
+        nix_retained: RetainedFormat | None = None
+        nix_built: nix.Built | None = None
+        if "nix" in names and flakes:
+            step(report, "nix", f"building {plural(len(flakes), 'new package')}")
+            nix_retained = state.materialise(store, published["nix"], out=root / "nix-published")
+            nix_built = nix.build(
+                flakes,
+                nix_retained,
+                runtime=runtime,
+                report=report,
+                skipped=skipped_nix,
+            )
+            if skipped_nix:
+                step(
+                    report,
+                    "nix",
+                    f"warning: skipped {plural(len(skipped_nix), 'failed build')}: "
+                    f"{', '.join(skipped_nix)}",
+                )
         prepared: list[PreparedFormat] = []
         with signing_session(runtime, expected_fingerprint=fingerprint) as signer:
             for name in names:
                 prior_rejected = set(state.rejected(published[name].retained.metadata))
                 all_rejected = prior_rejected | rejected[name]
-                if name == "nix" and flakes:
-                    step(report, name, f"building {plural(len(flakes), 'new package')}")
-                    retained = state.materialise(store, published[name], out=root / "nix-published")
+                if name == "nix" and nix_built is not None and nix_retained is not None:
                     built = nix.prepare(
                         flakes,
-                        retained,
+                        nix_retained,
                         runtime=runtime,
                         signer=signer,
                         out=root / name,
                         report=report,
-                        skipped=skipped_nix,
+                        built=nix_built,
                     )
-                    if skipped_nix:
-                        step(
-                            report,
-                            name,
-                            f"warning: skipped {plural(len(skipped_nix), 'failed build')}: "
-                            f"{', '.join(skipped_nix)}",
-                        )
-                    if built.retained is not retained:
-                        _check_writes(retained, built)
+                    if built.retained is not nix_retained:
+                        _check_writes(nix_retained, built)
                         prepared.append(built)
                         if built.outputs:
                             step(report, name, "signed metadata")
