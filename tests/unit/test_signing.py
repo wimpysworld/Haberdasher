@@ -280,34 +280,6 @@ def test_workspace_and_export_symlinks_still_reject() -> None:
         assert not list(destination.glob("signature*"))
 
 
-def test_environment_is_read_only_and_scoped() -> None:
-    with private_workspace() as workspace:
-        runtime = Runtime(
-            workspace.root,
-            environ={
-                "PATH": os.defpath,
-                "HD_CLOUDFLARE_ACCESS_KEY_ID": "synthetic-storage",
-                "GH_TOKEN": "synthetic-github",
-                "HD_SIGNING_KEY": "synthetic-private",
-            },
-        )
-        try:
-            session = SigningSession(runtime, workspace.root / "gnupg", FINGERPRINT)
-            assert session.fingerprint == FINGERPRINT
-            assert session.gnupghome == workspace.root / "gnupg"
-            assert session.environment["GNUPGHOME"] == str(session.gnupghome)
-            assert not any(name.startswith(("HD_", "AWS_", "GH_")) for name in session.environment)
-            with pytest.raises(AttributeError):
-                session.fingerprint = "C" * 40  # pyright: ignore[reportAttributeAccessIssue]
-            with pytest.raises(AttributeError):
-                session.gnupghome = Path("/bad")  # pyright: ignore[reportAttributeAccessIssue]
-            with pytest.raises(AttributeError):
-                session.environment = {}  # pyright: ignore[reportAttributeAccessIssue]
-            assert not hasattr(session.environment, "__setitem__")
-        finally:
-            runtime.close()
-
-
 def test_command_failure_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     with private_workspace() as runtime:
 

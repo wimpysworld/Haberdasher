@@ -38,7 +38,8 @@ from haberdasher.core import (
 from haberdasher.formats import nix
 from haberdasher.runtime import Runtime
 from haberdasher.signing import SigningSession, signing_session
-from haberdasher.state import Published, StateError, Store
+from haberdasher.state import Published, StateError
+from haberdasher.storage import Store
 
 
 class Adapter(Protocol):
@@ -116,7 +117,7 @@ def provided(scan: discovery.CompleteScan) -> set[str]:
     """Formats that the scanned release assets contain."""
     return {
         name
-        for record in scan.state.records
+        for record in scan.records
         if (name := discovery.asset_format(record.source.filename)) is not None
     }
 
@@ -319,10 +320,6 @@ def write_images(
     return count
 
 
-def _unchanged(published: Published) -> PreparedFormat:
-    return PreparedFormat(published.format, published.retained, (), published.retained.objects)
-
-
 def _bucket_repositories(name: str, retained: RetainedFormat) -> set[str]:
     if name == "nix":
         return {item.repository for item in nix.published(retained)}
@@ -330,15 +327,13 @@ def _bucket_repositories(name: str, retained: RetainedFormat) -> set[str]:
 
 
 def _merge_repository_values(
-    name: str,
-    retained: RetainedFormat,
+    repositories: list[str],
     prior: Mapping[str, str],
     scanned_pairs: Sequence[tuple[str, str | None]],
 ) -> dict[str, str]:
-    repositories = _bucket_repositories(name, retained)
     scanned = dict(scanned_pairs)
     result: dict[str, str] = {}
-    for repository in sorted(repositories):
+    for repository in repositories:
         if repository in scanned:
             value = scanned[repository]
             if value is not None:
@@ -348,34 +343,15 @@ def _merge_repository_values(
     return result
 
 
-def merged_homepages(
+def merged_project_metadata(
     name: str,
     retained: RetainedFormat,
-    prior: Mapping[str, str],
+    current: Published,
     scan: discovery.CompleteScan,
-) -> dict[str, str]:
-    """The current repository homepages for the projects published in one bucket."""
-    return _merge_repository_values(name, retained, prior, scan.homepages)
-
-
-def merged_descriptions(
-    name: str,
-    retained: RetainedFormat,
-    prior: Mapping[str, str],
-    scan: discovery.CompleteScan,
-) -> dict[str, str]:
-    """The current repository descriptions for the projects published in one bucket."""
-    return _merge_repository_values(name, retained, prior, scan.descriptions)
-
-
-def merged_icons(
-    name: str,
-    retained: RetainedFormat,
-    prior: Mapping[str, str],
-    scan: discovery.CompleteScan,
-) -> dict[str, str]:
-    """The current project icon keys for the projects published in one bucket."""
-    scanned = [
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """The current homepages, descriptions, and icon keys for the projects in one bucket."""
+    repositories = sorted(_bucket_repositories(name, retained))
+    scanned_icons = [
         (
             repository,
             None
@@ -384,7 +360,11 @@ def merged_icons(
         )
         for repository, icon in scan.icons
     ]
-    return _merge_repository_values(name, retained, prior, scanned)
+    return (
+        _merge_repository_values(repositories, current.homepages, scan.homepages),
+        _merge_repository_values(repositories, current.descriptions, scan.descriptions),
+        _merge_repository_values(repositories, current.icons, scanned_icons),
+    )
 
 
 def icon_objects(
@@ -569,9 +549,9 @@ def _reconcile(
                 retained = current.retained
                 if name == "nix":
                     retained = nix.with_references(retained, targets)
-                homepages = merged_homepages(name, retained, current.homepages, scan)
-                descriptions = merged_descriptions(name, retained, current.descriptions, scan)
-                icons = merged_icons(name, retained, current.icons, scan)
+                homepages, descriptions, icons = merged_project_metadata(
+                    name, retained, current, scan
+                )
                 if (
                     all_rejected == prior_rejected
                     and retained is current.retained
@@ -663,11 +643,13 @@ def _reconcile(
                         step(report, name, "adding public keys")
                     elif all_rejected == prior_rejected:
                         step(report, name, "unchanged")
-                    unchanged = _unchanged(published[name])
+                    current = published[name]
                     prepared.append(
-                        replace(
-                            unchanged,
-                            retained=_with_rejected(unchanged.retained, all_rejected),
+                        PreparedFormat(
+                            name,
+                            _with_rejected(current.retained, all_rejected),
+                            (),
+                            current.retained.objects,
                         )
                     )
                     continue
@@ -714,11 +696,9 @@ def _reconcile(
         for item in prepared:
             current = published[item.format]
             bootstrap = tuple(ref for ref in bootstrap_objects if ref.bucket_role == item.format)
-            homepages = merged_homepages(item.format, item.retained, current.homepages, scan)
-            descriptions = merged_descriptions(
-                item.format, item.retained, current.descriptions, scan
+            homepages, descriptions, icons = merged_project_metadata(
+                item.format, item.retained, current, scan
             )
-            icons = merged_icons(item.format, item.retained, current.icons, scan)
             data = state.inventory(
                 item,
                 bootstrap,

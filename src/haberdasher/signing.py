@@ -12,9 +12,8 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
-from types import MappingProxyType
 
 from haberdasher.core import atomic_write, safe_path
 from haberdasher.runtime import Runtime, RuntimeFailure, private_workspace
@@ -136,10 +135,6 @@ class SigningSession:
     @property
     def gnupghome(self) -> Path:
         return self._home
-
-    @property
-    def environment(self) -> Mapping[str, str]:
-        return MappingProxyType({**self._runtime.environment, "GNUPGHOME": str(self._home)})
 
     def _run(self, argv: Sequence[str], *, data: bytes | None = None) -> bytes:
         if not self._active:

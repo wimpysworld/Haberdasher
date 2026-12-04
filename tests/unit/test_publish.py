@@ -254,11 +254,8 @@ class Releases:
             )
             for source, path in self.assets
         )
-        scanned = discovery.DiscoveryState(
-            records, (*(source for source, _ in self.assets), sums), config.sources
-        )
         return discovery.CompleteScan(
-            scanned,
+            records,
             records,
             (),
             (),

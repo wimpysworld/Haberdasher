@@ -21,7 +21,6 @@ from yaml.events import (
 from yaml.nodes import MappingNode, Node
 
 from haberdasher.core import (
-    Record,
     format_name,
     repository_name,
     text,
@@ -37,20 +36,19 @@ if not getattr(yaml, "__with_libyaml__", False) or not hasattr(yaml, "CSafeLoade
 
 
 class StrictLoader(yaml.CSafeLoader):
-    def unique_mapping(self, node: MappingNode, deep: bool = False) -> dict[str, object]:
-        result: dict[str, object] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)  # pyright: ignore[reportUnknownMemberType]
-            if not isinstance(key, str) or key == "<<" or key in result:
-                raise ValueError("YAML keys must be unique strings without merges")
-            result[key] = self.construct_object(value_node, deep=deep)  # pyright: ignore[reportUnknownMemberType]
-        return result
+    pass
 
 
 def _mapping(loader: StrictLoader, node: Node) -> dict[str, object]:
     if not isinstance(node, MappingNode):
         raise ValueError("Expected a YAML mapping")
-    return loader.unique_mapping(node, deep=True)
+    result: dict[str, object] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType]
+        if not isinstance(key, str) or key == "<<" or key in result:
+            raise ValueError("YAML keys must be unique strings without merges")
+        result[key] = loader.construct_object(value_node, deep=True)  # pyright: ignore[reportUnknownMemberType]
+    return result
 
 
 StrictLoader.add_constructor("tag:yaml.org,2002:map", _mapping)
@@ -97,7 +95,7 @@ def _token(value: object) -> str:
 
 
 @dataclass(frozen=True)
-class FormatPolicy(Record):
+class FormatPolicy:
     format: str
     architectures: tuple[str, ...] = ("x86_64",)
 
@@ -138,7 +136,7 @@ ARCHITECTURES: dict[str, tuple[str, ...]] = {
 
 
 @dataclass(frozen=True)
-class Config(Record):
+class Config:
     sources: tuple[str, ...]
 
     def __post_init__(self) -> None:
@@ -155,7 +153,7 @@ class Config(Record):
 
 
 @dataclass(frozen=True)
-class StoragePolicy(Record):
+class StoragePolicy:
     backend: str = "local"
     public: dict[str, str] = field(default_factory=dict)
 
@@ -193,10 +191,10 @@ def _fingerprint(value: object) -> str:
 
 
 @dataclass(frozen=True)
-class Policy(Record):
+class Policy:
     """Storage and signing key for one publisher run."""
 
-    storage: StoragePolicy = field(default_factory=StoragePolicy)
+    storage: StoragePolicy = StoragePolicy()
     expected_signing_fingerprint: str | None = None
 
     def __post_init__(self) -> None:

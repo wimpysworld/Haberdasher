@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import cast
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
@@ -349,18 +349,7 @@ def format_name(value: object) -> str:
 
 
 @dataclass(frozen=True)
-class Record:
-    schema_version: ClassVar[int] = SCHEMA_VERSION
-
-    def to_dict(self) -> dict[str, JSONValue]:
-        result = json_value(self)
-        if not isinstance(result, dict):
-            raise ValueError("Expected a record")
-        return {"schema_version": self.schema_version, **result}
-
-
-@dataclass(frozen=True)
-class SourceAsset(Record):
+class SourceAsset:
     repository: str
     release_id: int
     asset_id: int
@@ -394,7 +383,7 @@ class SourceAsset(Record):
 
 
 @dataclass(frozen=True)
-class VerifiedAsset(Record):
+class VerifiedAsset:
     source: SourceAsset
     local_path: Path
     sha256: str
@@ -414,7 +403,7 @@ class VerifiedAsset(Record):
 
 
 @dataclass(frozen=True)
-class NativeIdentity(Record):
+class NativeIdentity:
     format: str
     name: str
     architecture: str
@@ -437,7 +426,7 @@ class NativeIdentity(Record):
 
 
 @dataclass(frozen=True)
-class InspectedAsset(Record):
+class InspectedAsset:
     verified: VerifiedAsset
     identity: NativeIdentity
     metadata: dict[str, JSONValue]
@@ -458,7 +447,7 @@ class InspectedAsset(Record):
 
 
 @dataclass(frozen=True)
-class AdmittedAsset(Record):
+class AdmittedAsset:
     inspected: InspectedAsset
     transformation_policy: str
     history_key: str
@@ -474,7 +463,7 @@ class AdmittedAsset(Record):
 
 
 @dataclass(frozen=True)
-class ObjectRef(Record):
+class ObjectRef:
     bucket_role: str
     key: str
     object_class: str
@@ -494,7 +483,7 @@ class ObjectRef(Record):
 
 
 @dataclass(frozen=True)
-class OutputObject(Record):
+class OutputObject:
     ref: ObjectRef
     local_path: Path
     mode: str
@@ -514,7 +503,7 @@ class OutputObject(Record):
 
 
 @dataclass(frozen=True)
-class RetainedFormat(Record):
+class RetainedFormat:
     format: str
     accepted_history: tuple[AdmittedAsset, ...]
     active_identities: tuple[NativeIdentity, ...]
@@ -546,7 +535,7 @@ def stale_entries(retained: RetainedFormat) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
-class PreparedFormat(Record):
+class PreparedFormat:
     format: str
     retained: RetainedFormat
     outputs: tuple[OutputObject, ...]
@@ -573,7 +562,7 @@ class PreparedFormat(Record):
 
 
 @dataclass(frozen=True)
-class ObjectStat(Record):
+class ObjectStat:
     etag: str
     size: int
 
@@ -583,7 +572,7 @@ class ObjectStat(Record):
 
 
 @dataclass(frozen=True)
-class WriteReceipt(Record):
+class WriteReceipt:
     etag: str
     sha256: str
     size: int

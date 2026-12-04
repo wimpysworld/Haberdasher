@@ -756,10 +756,6 @@ def project_title(repository: str) -> tuple[str, str]:
     return " ".join(word[:1].upper() + word[1:] for word in words), short.lower()
 
 
-def _title(project: Project) -> tuple[str, str]:
-    return project_title(project.repository)
-
-
 def _names(project: Project) -> list[str]:
     return list(dict.fromkeys(package for package, _, _ in project.packages))
 
@@ -816,7 +812,7 @@ def _panel(
     hidden: bool,
     public_key: str | None = None,
 ) -> str:
-    title, slug = _title(project)
+    title, slug = project_title(project.repository)
     names = _names(project)
     tiles = "".join(
         f"<div><dt>Package</dt><dd>{_e(package)}</dd></div>"
@@ -893,7 +889,7 @@ def _empty(name: str) -> str:
 
 
 def _tab(project: Project, *, selected: bool) -> str:
-    title, slug = _title(project)
+    title, slug = project_title(project.repository)
     versions = ", ".join(dict.fromkeys(version for _, version, _ in project.packages))
     return (
         f'<li><a id="{_e(slug)}-tab" href="#{_e(slug)}" '
@@ -903,7 +899,7 @@ def _tab(project: Project, *, selected: bool) -> str:
 
 
 def _option(project: Project, *, selected: bool) -> str:
-    title, slug = _title(project)
+    title, slug = project_title(project.repository)
     versions = ", ".join(dict.fromkeys(version for _, version, _ in project.packages))
     label = f"{title} ({versions})" if versions else title
     return f'<option value="{_e(slug)}"{" selected" if selected else ""}>{_e(label)}</option>'

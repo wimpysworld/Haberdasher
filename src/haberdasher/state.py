@@ -12,10 +12,10 @@ import tempfile
 import types
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Union, cast, get_args, get_origin, get_type_hints
+from typing import cast, get_args, get_origin, get_type_hints
 
 from haberdasher import core
 from haberdasher.core import (
@@ -33,9 +33,8 @@ from haberdasher.core import (
     text,
     utc_now,
 )
-from haberdasher.storage import LocalStore, ObjectChanged, PreconditionFailed, R2Store
+from haberdasher.storage import ObjectChanged, PreconditionFailed, Store
 
-type Store = LocalStore | R2Store
 LOCK_KEY = "haberdasher.lock"
 INVENTORY_KEY = "haberdasher.json"
 BOOTSTRAP_KEYS = frozenset({"keys/wimpysworld.asc", "keys/wimpysworld.gpg"})
@@ -77,9 +76,7 @@ _RECORDS = (
 def _decode(kind: object, value: JSONValue) -> object:
     if kind is JSONValue:
         return value
-    if isinstance(kind, type) and any(
-        kind is primitive for primitive in (str, int, bool, float, type(None))
-    ):
+    if isinstance(kind, type) and any(kind is primitive for primitive in (str, int, type(None))):
         if type(value) is not kind:
             raise ValueError("Inventory field has the wrong type")
         return value
@@ -87,28 +84,25 @@ def _decode(kind: object, value: JSONValue) -> object:
         return Path(text(value, "inventory path"))
     origin = get_origin(kind)
     args = cast(tuple[object, ...], get_args(kind))
-    if origin in (Union, types.UnionType):
+    if origin is types.UnionType:
         for option in args:
             try:
                 return _decode(option, value)
             except ValueError, TypeError:
                 pass
         raise ValueError("Invalid inventory union")
-    if origin is tuple:
-        if not isinstance(value, list) or len(args) != 2 or args[1] is not Ellipsis:
-            raise ValueError("Invalid inventory sequence")
-        return tuple(_decode(args[0], item) for item in value)
     if origin is dict:
         if not isinstance(value, dict) or len(args) != 2 or args[0] is not str:
             raise ValueError("Invalid inventory mapping")
         return {key: _decode(args[1], item) for key, item in value.items()}
-    if isinstance(kind, type) and any(kind is record for record in _RECORDS) and is_dataclass(kind):
-        data = mapping(value)
-        if set(data) != {item.name for item in fields(kind)}:
-            raise ValueError("Inventory record fields differ from schema version 1")
-        hints = cast(dict[str, object], get_type_hints(kind))
-        constructor = cast(Callable[..., object], kind)
-        return constructor(**{name: _decode(hints[name], item) for name, item in data.items()})
+    for record in _RECORDS:
+        if kind is record:
+            data = mapping(value)
+            if set(data) != {item.name for item in fields(record)}:
+                raise ValueError("Inventory record fields differ from schema version 1")
+            hints = cast(dict[str, object], get_type_hints(record))
+            constructor = cast(Callable[..., object], record)
+            return constructor(**{name: _decode(hints[name], item) for name, item in data.items()})
     raise ValueError("Unsupported inventory record type")
 
 
