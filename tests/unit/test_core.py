@@ -1,5 +1,4 @@
 import hashlib
-import json
 import os
 import struct
 import zlib
@@ -81,7 +80,6 @@ def test_records(tmp_path: Path) -> None:
     output = OutputObject(ref(), tmp_path / "package.deb", "create", None, 0)
     retained = RetainedFormat("apt", (asset,), (asset.inspected.identity,), {}, (ref(),))
     prepared = PreparedFormat("apt", retained, (output,), (ref(),))
-    assert json.loads(canonical_json(prepared.to_dict()))["schema_version"] == 1
     assert ObjectStat('"not-a-hash"', 3).size == 3
     assert WriteReceipt("opaque", HASH, 3).sha256 == HASH
     with pytest.raises(FrozenInstanceError):

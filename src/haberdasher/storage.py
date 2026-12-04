@@ -69,11 +69,9 @@ class UnknownWrite(StorageError):
         self,
         ref: ObjectRef | None = None,
         cause: str = "an earlier write failed",
-        observation: WriteReceipt | None = None,
     ) -> None:
         target = f" for {ref.bucket_role} object {ref.key}" if ref is not None else ""
         super().__init__(f"Write outcome is unknown{target} ({cause}); rerun the publication")
-        self.observation = observation
 
 
 def _check_ref(ref: ObjectRef) -> None:
@@ -457,7 +455,6 @@ class LocalStore:
                 raise PreconditionFailed("Local object precondition failed")
             _mkdir(path.parent)
             started = False
-            receipt: WriteReceipt | None = None
             try:
                 with _temporary(path.parent) as temporary:
                     _snapshot(ref, source, temporary)
@@ -468,13 +465,12 @@ class LocalStore:
                     result = self._stat(path)
                     if result is None:
                         raise StorageError("Written object is absent")
-                    receipt = WriteReceipt(result.etag, ref.sha256, ref.size)
+                    return WriteReceipt(result.etag, ref.sha256, ref.size)
             except (OSError, StorageError) as error:
                 if not started:
                     raise
                 self._uncertain = True
-                raise UnknownWrite(ref, type(error).__name__, receipt) from error
-            return receipt
+                raise UnknownWrite(ref, type(error).__name__) from error
 
 
 class R2Store:
@@ -853,7 +849,6 @@ class R2Store:
             "*" if expected is None else expected
         )
         started = False
-        observed: WriteReceipt | None = None
         failure: PreconditionFailed | UnknownWrite | None = None
         try:
             with _temporary(self._runtime.root / "tmp") as temporary:
@@ -864,7 +859,7 @@ class R2Store:
                 command = self._aws("put-object", parameters, "--body", str(temporary))
                 started = True
                 try:
-                    observed = self._put(ref, bucket, command, md5, create=expected is None)
+                    return self._put(ref, bucket, command, md5, create=expected is None)
                 except (PreconditionFailed, UnknownWrite) as error:
                     if isinstance(error, UnknownWrite):
                         self._uncertain = True
@@ -876,8 +871,7 @@ class R2Store:
             if not started:
                 raise
             self._uncertain = True
-            raise UnknownWrite(ref, type(error).__name__, observed) from error
-        return observed
+            raise UnknownWrite(ref, type(error).__name__) from error
 
 
 type Store = LocalStore | R2Store

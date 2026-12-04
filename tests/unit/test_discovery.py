@@ -174,7 +174,7 @@ def scan(github: RecordedGitHub) -> CompleteScan:
 
 
 def package(scan: CompleteScan, identifier: int = 201) -> tuple[SourceAsset, ChecksumEntry]:
-    record = next(record for record in scan.state.records if record.source.asset_id == identifier)
+    record = next(record for record in scan.records if record.source.asset_id == identifier)
     assert record.checksum is not None
     return record.source, record.checksum
 
@@ -184,7 +184,7 @@ def test_only_the_latest_release_is_read(github: RecordedGitHub) -> None:
     first = scan_releases(CONFIG, runtime=github, report=lines.append)
     assert {item.source.asset_id for item in first.checksummed} == {201}
     assert [item.source.asset_id for item in first.pending] == [203]
-    assert {asset.asset_id for asset in first.state.assets} == {201, 202, 203}
+    assert {record.source.asset_id for record in first.records} == {201, 203}
     assert lines == [
         "example/tool: latest release v2",
         "  v2  checksums OK  no cosign bundle  2 packages, 1 without a checksum (skipped)",
@@ -201,7 +201,6 @@ def test_only_the_latest_release_is_read(github: RecordedGitHub) -> None:
         call[call.index("--pattern") + 1] for call in github.calls if call[1] == "release"
     ]
     assert downloaded == ["checksums.txt"]
-    assert second.state.to_dict()["schema_version"] == 1
 
 
 def test_older_unpublished_release_is_not_backfilled(github: RecordedGitHub) -> None:
@@ -210,7 +209,7 @@ def test_older_unpublished_release_is_not_backfilled(github: RecordedGitHub) -> 
     assert {item.source.filename for item in older.checksummed} == {"old.deb"}
     github.latest["example/tool"] = 20
     latest = scan(github)
-    assert "old.deb" not in {asset.filename for asset in latest.state.assets}
+    assert "old.deb" not in {record.source.filename for record in latest.records}
     assert {item.source.filename for item in latest.checksummed} == {"app.deb"}
 
 
@@ -221,7 +220,7 @@ def test_source_without_a_latest_release(github: RecordedGitHub) -> None:
     )
     assert lines[0] == "example/second: no latest release"
     assert lines[1] == "example/tool: latest release v2"
-    assert {item.source.repository for item in result.state.records} == {"example/tool"}
+    assert {item.source.repository for item in result.records} == {"example/tool"}
     github.fail = f"{RELEASES}/latest"
     with pytest.raises(DiscoveryFailure, match="request failed"):
         scan(github)
@@ -256,7 +255,7 @@ def test_checksum_provenance_keeps_the_package_checksum(
     github: RecordedGitHub, change: str
 ) -> None:
     first = scan(github)
-    before = canonical_json(first.state)
+    before = canonical_json(first.records)
     if change == "id":
         github.update(202, id=212)
     elif change == "bytes":
@@ -272,11 +271,14 @@ def test_checksum_provenance_keeps_the_package_checksum(
         github.bodies["v2/extra.sha256"] = body
     second = scan(github)
     assert {record.source.asset_id for record in second.checksummed} == {201}
-    assert second.state != first.state
+    if change == "extra-document":
+        assert second.records == first.records
+    else:
+        assert second.records != first.records
     assert [record.checksum.sha256 for record in second.checksummed if record.checksum] == [
         record.checksum.sha256 for record in first.checksummed if record.checksum
     ]
-    assert canonical_json(first.state) == before
+    assert canonical_json(first.records) == before
 
 
 def test_equal_size_backdated_bytes_are_detected_by_checksum(github: RecordedGitHub) -> None:
@@ -413,7 +415,7 @@ def test_self_updating_release_skips_only_the_named_installer_without_download(
     lines.clear()
     updater = scan_releases(CONFIG, runtime=github, report=lines.append)
     assert {item.source.asset_id for item in updater.checksummed} == {201, 205}
-    assert 204 in {record.source.asset_id for record in updater.state.records}
+    assert 204 in {record.source.asset_id for record in updater.records}
     assert (
         "scoop skipped example/tool v2 App-1.0-win-x64.exe: a self-updating installer (latest.yml)"
         in lines
@@ -633,18 +635,6 @@ def test_literal_glob_filename_and_option_like_tag(github: RecordedGitHub) -> No
     command = next(call for call in reversed(github.calls) if call[1] == "release")
     assert command[command.index("--pattern") + 1] == r"app\[1\]\*\?.deb"
     assert command[-2:] == ("--", "--option")
-
-
-def test_state_validation(github: RecordedGitHub) -> None:
-    state = scan(github).state
-    with pytest.raises(ValueError):
-        replace(state, assets=state.assets + (state.assets[0],))
-    with pytest.raises(ValueError):
-        replace(state, records=state.records + (state.records[0],))
-    with pytest.raises(ValueError):
-        replace(state, sources=())
-    with pytest.raises(ValueError):
-        replace(state, assets=tuple(asset for asset in state.assets if asset.asset_id != 202))
 
 
 class CosignGitHub(RecordedGitHub):

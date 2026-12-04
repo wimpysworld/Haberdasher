@@ -212,7 +212,6 @@ def test_committed_cleanup_failure_retains_receipt_and_blocks_writes(
     assert error.value.__cause__ is cleanup
     current = store.stat(ref)
     assert current is not None
-    assert error.value.observation == WriteReceipt(current.etag, ref.sha256, ref.size)
     if first is not None:
         assert current.etag != first.etag
     if remote:
@@ -436,7 +435,6 @@ def test_local_fsync_and_uncertain_commit(
         cleanup = fail_write_cleanup(patch) if cleanup_failure else None
         with pytest.raises(UnknownWrite) as error:
             store.replace(object_ref(), source, expected_etag=receipt.etag)
-        assert error.value.observation is None
         if cleanup is not None:
             assert error.value.__cause__ is cleanup
     with pytest.raises(UnknownWrite):
@@ -577,7 +575,6 @@ def test_unconfirmed_write_is_unknown_and_blocks_writes(
         message
         == f"Write outcome is unknown for apt object nested/object ({cause}); rerun the publication"
     )
-    assert error.value.observation is None
     if cleanup is not None:
         assert error.value.__cause__ is cleanup
     assert len([call for call in command_runtime.calls if "put-object" in call]) == puts
@@ -632,7 +629,6 @@ def test_failed_write_verification_is_unknown(
     source = source_file(tmp_path)
     with pytest.raises(UnknownWrite) as error:
         store.create(object_ref(), source)
-    assert error.value.observation is None
     if cleanup is not None:
         assert error.value.__cause__ is cleanup
     calls = len(command_runtime.calls)

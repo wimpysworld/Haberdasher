@@ -24,7 +24,7 @@ from haberdasher.runtime import Runtime
 
 
 def empty_scan(*args: object, **kwargs: object) -> discovery.CompleteScan:
-    return discovery.CompleteScan(discovery.DiscoveryState(), (), ())
+    return discovery.CompleteScan((), (), ())
 
 
 def scan_with(*filenames: str) -> discovery.CompleteScan:
@@ -43,10 +43,7 @@ def scan_with(*filenames: str) -> discovery.CompleteScan:
         )
         checksum = discovery.ChecksumEntry(source, filename, "a" * 64, "a" * 64)
         records.append(discovery.DiscoveredAsset(source, checksum))
-    state_ = discovery.DiscoveryState(
-        tuple(records), tuple(record.source for record in records), ("synthetic/test",)
-    )
-    return discovery.CompleteScan(state_, tuple(records), ())
+    return discovery.CompleteScan(tuple(records), tuple(records), ())
 
 
 def unpublished(name: str, url: str) -> state.Published:
@@ -401,7 +398,7 @@ def test_publish_workflow_gates_and_github_command_environment(tmp_path: Path) -
         scan = discovery.scan_releases(
             Config(("synthetic/test",)), runtime=runtime, report=lines.append
         )
-        assert not scan.state.assets
+        assert not scan.records
         assert lines == ["synthetic/test: no latest release"]
         assert "GH_TOKEN" not in runtime.environment_for("native")
         assert "GH_TOKEN" not in runtime.environment_for("storage")
@@ -587,7 +584,7 @@ def test_pending_pages_reports_missing_and_changed_project_icons(
         icons=types.MappingProxyType({"synthetic/test": "icons/test.svg"}),
     )
     scan = discovery.CompleteScan(
-        discovery.DiscoveryState(),
+        (),
         (),
         (),
         icons=(("synthetic/test", icon),),

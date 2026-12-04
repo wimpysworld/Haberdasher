@@ -117,18 +117,9 @@ def _names(names: Sequence[str]) -> str:
 
 def read_published(name: str, url: str) -> state.Published:
     """Read one format's public haberdasher.json without credentials. HTTP 404 is empty."""
-    request = urllib.request.Request(
-        f"{url.rstrip('/')}/{state.INVENTORY_KEY}", headers={"User-Agent": "haberdasher"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
-            data = response.read(state.MAX_INVENTORY_BYTES + 1)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return state.unpublished(name)
-        raise
-    if len(data) > state.MAX_INVENTORY_BYTES:
-        raise ValueError(f"{state.INVENTORY_KEY} exceeds its size limit")
+    data = read_page(url, state.INVENTORY_KEY, state.MAX_INVENTORY_BYTES)
+    if data is None:
+        return state.unpublished(name)
     return state.decode_published(name, data, None)
 
 
@@ -252,33 +243,20 @@ def show_plan(
     for name in moving:
         count = len(published[name].moved)
         step(say, name, f"would copy {plural(count, 'object')} to current keys")
-    images, pages = pending_pages(
-        {
-            name: replace(
-                published[name],
-                homepages=types.MappingProxyType(
-                    publish.merged_homepages(
-                        name, published[name].retained, published[name].homepages, scan
-                    )
-                ),
-                descriptions=types.MappingProxyType(
-                    publish.merged_descriptions(
-                        name, published[name].retained, published[name].descriptions, scan
-                    )
-                ),
-                icons=types.MappingProxyType(
-                    publish.merged_icons(
-                        name, published[name].retained, published[name].icons, scan
-                    )
-                ),
+    plan_published: dict[str, state.Published] = {}
+    for name in names:
+        if name in published and published[name].sha256 is not None:
+            current = published[name]
+            homepages, descriptions, icons = publish.merged_project_metadata(
+                name, current.retained, current, scan
             )
-            for name in names
-            if name in published and published[name].sha256 is not None
-        },
-        urls,
-        fingerprint,
-        scan,
-    )
+            plan_published[name] = replace(
+                current,
+                homepages=types.MappingProxyType(homepages),
+                descriptions=types.MappingProxyType(descriptions),
+                icons=types.MappingProxyType(icons),
+            )
+    images, pages = pending_pages(plan_published, urls, fingerprint, scan)
     rows = [("Format", "Repository", "Published", "New")]
     for name in names:
         if name in published:

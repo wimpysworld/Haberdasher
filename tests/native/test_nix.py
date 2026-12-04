@@ -32,7 +32,7 @@ UNTRUSTED = "not signed by any of the keys in 'trusted-public-keys'"
 
 def scan(tool_tag: str) -> discovery.CompleteScan:
     releases = ((TOOL, tool_tag), ("wimpysworld/bare", "v1"), ("wimpysworld/empty", "v1"))
-    return discovery.CompleteScan(discovery.DiscoveryState(sources=SOURCES), (), (), releases)
+    return discovery.CompleteScan((), (), (), releases)
 
 
 def narinfo(bucket: Path, path: str) -> Path:

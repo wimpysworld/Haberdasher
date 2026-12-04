@@ -21,7 +21,6 @@ from haberdasher.config import Config, load_yaml
 from haberdasher.core import (
     MAX_PROJECT_PNG_BYTES,
     MAX_PROJECT_SVG_BYTES,
-    Record,
     Report,
     SourceAsset,
     VerifiedAsset,
@@ -99,7 +98,7 @@ def _filename(value: object) -> str:
 
 
 @dataclass(frozen=True)
-class ChecksumEntry(Record):
+class ChecksumEntry:
     source: SourceAsset
     filename: str
     sha256: str
@@ -116,7 +115,7 @@ class ChecksumEntry(Record):
 
 
 @dataclass(frozen=True)
-class DiscoveredAsset(Record):
+class DiscoveredAsset:
     source: SourceAsset
     checksum: ChecksumEntry | None
 
@@ -128,39 +127,7 @@ class DiscoveredAsset(Record):
 
 
 @dataclass(frozen=True)
-class DiscoveryState(Record):
-    """One scan of the latest release of each configured source."""
-
-    records: tuple[DiscoveredAsset, ...] = ()
-    assets: tuple[SourceAsset, ...] = ()
-    sources: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if len(set(self.sources)) != len(self.sources):
-            raise ValueError("Repeated discovery source")
-        for source in self.sources:
-            repository_name(source)
-        assets: dict[tuple[str, int], SourceAsset] = {}
-        for asset in self.assets:
-            key = _asset_key(asset)
-            if key in assets or asset.repository not in self.sources:
-                raise ValueError("Invalid discovery asset set")
-            assets[key] = asset
-        seen: set[tuple[str, int]] = set()
-        for record in self.records:
-            key = _asset_key(record.source)
-            if key in seen or assets.get(key) != record.source:
-                raise ValueError("Invalid discovery record set")
-            if (
-                record.checksum is not None
-                and assets.get(_asset_key(record.checksum.source)) != record.checksum.source
-            ):
-                raise ValueError("Missing checksum source in discovery state")
-            seen.add(key)
-
-
-@dataclass(frozen=True)
-class ProjectIcon(Record):
+class ProjectIcon:
     extension: str
     content_type: str
     data: bytes
@@ -178,8 +145,8 @@ class ProjectIcon(Record):
 
 
 @dataclass(frozen=True)
-class CompleteScan(Record):
-    state: DiscoveryState
+class CompleteScan:
+    records: tuple[DiscoveredAsset, ...]
     checksummed: tuple[DiscoveredAsset, ...]
     pending: tuple[DiscoveredAsset, ...]
     # The repository and tag of each latest release, for the Nix flakes at those tags.
@@ -190,10 +157,6 @@ class CompleteScan(Record):
     descriptions: tuple[tuple[str, str | None], ...] = ()
     # The validated project icon of each scanned repository, or None when absent.
     icons: tuple[tuple[str, ProjectIcon | None], ...] = ()
-
-
-def _asset_key(source: SourceAsset) -> tuple[str, int]:
-    return source.repository, source.asset_id
 
 
 def _match_checksum(source: SourceAsset, checksum: ChecksumEntry) -> None:
@@ -633,7 +596,7 @@ def _project_icon(repository: str, runtime: Runtime) -> ProjectIcon | None:
 
 def scan_releases(config: Config, *, runtime: Runtime, report: Report = quiet) -> CompleteScan:
     """Scan the GitHub "Latest" release of each source. Any failed request raises."""
-    assets: dict[tuple[str, int], SourceAsset] = {}
+    assets: set[tuple[str, int]] = set()
     groups: dict[str, tuple[str, tuple[SourceAsset, ...], bool] | None] = {}
     homepages: list[tuple[str, str | None]] = []
     descriptions: list[tuple[str, str | None]] = []
@@ -655,11 +618,11 @@ def scan_releases(config: Config, *, runtime: Runtime, report: Report = quiet) -
         release_assets: list[SourceAsset] = []
         for row in _pages(f"repos/{repository}/releases/{release_id}/assets", runtime):
             source = _source(row, repository, release_id)
-            key = _asset_key(source)
+            key = (source.repository, source.asset_id)
             if key in assets or source.filename in names:
                 raise DiscoveryFailure("Ambiguous asset ID or filename")
             names.add(source.filename)
-            assets[key] = source
+            assets.add(key)
             release_assets.append(source)
             if len(assets) > MAX_ITEMS:
                 raise DiscoveryFailure("Too many discovered assets")
@@ -760,9 +723,8 @@ def scan_releases(config: Config, *, runtime: Runtime, report: Report = quiet) -
         if missing:
             line += f", {missing} without a checksum (skipped)"
         report(line)
-    state = DiscoveryState(tuple(records), tuple(assets.values()), config.sources)
     return CompleteScan(
-        state,
+        tuple(records),
         tuple(checksummed),
         tuple(pending),
         tuple(releases),
