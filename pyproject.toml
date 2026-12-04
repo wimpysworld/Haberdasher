@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
 
 [project]
 name = "haberdasher"
@@ -11,12 +11,6 @@ dependencies = ["PyYAML==6.0.3"]
 
 [dependency-groups]
 dev = ["pytest>=8", "types-PyYAML>=6.0.12"]
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-haberdasher = ["og/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
