@@ -1,17 +1,17 @@
 # Security Policy
 
-## Supported Versions
+## Scope
 
-Only the latest release is supported. Security fixes are released as patch versions.
+Haberdasher is a personal publishing tool with no packaged releases. Security fixes are applied directly on `main` and deployed to the `wimpys.world` package repositories.
 
 ## Reporting a Vulnerability
 
-**Do not open a public issue for security vulnerabilities.**
+**Do not report security vulnerabilities publicly.**
 
 [Report vulnerabilities privately](https://github.com/wimpysworld/Haberdasher/security/advisories/new). Include:
 
 - Steps to reproduce
-- Affected versions
+- Affected repository, format, or pipeline step
 - Potential impact
 
 This project is maintained on a best-efforts basis. There are no guaranteed response times for security reports.

@@ -2,9 +2,9 @@
 
 In each signed package repository (APT, RPM, Arch, Alpine, Flatpak, and Nix), the client trusts the Wimpy's World public key for that repository, with native signature checks enabled.
 
-For the setup and install commands, use the page of each repository: [APT](https://apt.wimpys.world/), [RPM](https://rpm.wimpys.world/), [Arch Linux](https://pkg.wimpys.world/), [Alpine Linux](https://apk.wimpys.world/), [Flatpak](https://flatpak.wimpys.world/), [Homebrew](https://brew.wimpys.world/), [Scoop](https://scoop.wimpys.world/), and [Nix](https://nix.wimpys.world/). Each page lists its packages and published files. This guide explains the trust model and the tested client configuration. The Homebrew and Scoop repositories are not signed, so they have no key to trust. They rely on HTTPS and the `sha256` in each cask or the `hash` in each manifest.
+For the setup and install commands, use the page of each repository: [APT](https://apt.wimpys.world/), [RPM](https://rpm.wimpys.world/), [Arch Linux](https://pkg.wimpys.world/), [Alpine Linux](https://apk.wimpys.world/), [Flatpak](https://flatpak.wimpys.world/), [Homebrew](https://brew.wimpys.world/), [Scoop](https://scoop.wimpys.world/), and [Nix](https://nix.wimpys.world/). Each page lists its packages and published files. This guide explains the trust model and the tested client configuration. The Homebrew and Scoop repositories are not signed, so they have no key to trust. They rely on HTTPS and the `sha256` in each formula or cask, or the `hash` in each manifest.
 
-The native tests run pinned Nix clients on `x86_64-linux` against disposable roots and loopback HTTP. They do not cover official distribution images, public HTTPS, host installation, or the execution of an installed application.
+The Linux native tests run pinned Nix clients on `x86_64-linux` against disposable roots and loopback HTTP, without official distribution images, public HTTPS, host installation, or execution of installed applications. On macOS, `tests/native/test_brew_macos.py` runs real Homebrew against a loopback tap and installs, tests, and executes both a formula and a cask.
 
 ## Authenticate public keys first
 
@@ -143,6 +143,47 @@ flatpak --user install wimpysworld APP_ID
 ```
 
 Haberdasher signs every commit and the summary with its own key, and removes any upstream commit signature. Do not disable commit or summary verification. `tests/native/test_flatpak.py` adds the publisher from the published file, with a local runtime provider that has a separate key, and checks the remote configuration and deployed data. It also installs from a `.flatpakref` file whose `RuntimeRepo` names a loopback runtime repository, and checks that Flatpak adds that runtime remote with GPG verification. No installed application executes.
+
+## Homebrew
+
+The Homebrew tap is served over dumb HTTP at `https://brew.wimpys.world/tap.git` under the tap name `wimpysworld/tap`. It is not OpenPGP-signed. Trust comes from HTTPS and the `sha256` in each formula or cask, and Homebrew 6 requires explicit tap trust before loading third-party formulae or casks:
+
+```sh
+brew tap wimpysworld/tap https://brew.wimpys.world/tap.git
+brew trust wimpysworld/tap
+```
+
+Install a formula or a cask:
+
+```sh
+brew install wimpysworld/tap/<formula>
+brew install --cask wimpysworld/tap/<cask>
+```
+
+Each cask removes the `com.apple.quarantine` extended attribute in `postflight_steps` until the upstream projects sign and notarise with a Developer ID. Formulae are built from mirrored `.homebrew.tar.gz` tarballs without that postflight step.
+
+To remove the tap after uninstalling its packages:
+
+```sh
+brew untap wimpysworld/tap
+```
+
+## Scoop
+
+The Scoop bucket is served over dumb HTTP at `https://scoop.wimpys.world/wimpysworld/bucket.git` under the bucket name `wimpysworld`. It is not OpenPGP-signed. Scoop clones the bucket over HTTPS with Git and verifies the `hash` in each manifest:
+
+```powershell
+scoop bucket add wimpysworld https://scoop.wimpys.world/wimpysworld/bucket.git
+scoop install wimpysworld/<app>
+```
+
+Portable Windows executables and single-app portable zip archives are mirrored into the bucket. GUI executables receive a Start Menu shortcut and console executables receive a `bin` entry. Self-updating NSIS and Inno Setup installers are skipped.
+
+To remove the bucket after uninstalling its apps:
+
+```powershell
+scoop bucket rm wimpysworld
+```
 
 ## Nix
 

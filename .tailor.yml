@@ -241,7 +241,7 @@ swatches:
     alteration: never
 
   - path: SECURITY.md
-    alteration: always
+    alteration: never
 
   - path: CODE_OF_CONDUCT.md
     alteration: always
@@ -250,7 +250,7 @@ swatches:
     alteration: never
 
   - path: SUPPORT.md
-    alteration: always
+    alteration: never
 
   - path: justfile
     alteration: first-fit

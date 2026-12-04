@@ -87,12 +87,13 @@ Haberdasher publishes prebuilt packages from the GitHub releases of the owner's 
 - For Flatpak (WW-375), sign and verify both commits and summaries with GPG.
 - For Homebrew, publish macOS bare binaries and `.zip` files that hold one `.app` as casks, and `.homebrew.tar.gz` tarballs that hold one `Formula/<name>.rb` as formulae, mirrored into the bucket.
   Write one formula or cask per tool into a tap that the bucket serves as a Git repository over dumb HTTP at `tap.git`.
-  The tap name is `wimpysworld/tap`. Homebrew verifies the `sha256`, not an OpenPGP signature.
+  The tap name is `wimpysworld/tap`. Homebrew verifies the `sha256`, not an OpenPGP signature, and Homebrew 6 requires `brew trust wimpysworld/tap` before loading third-party formulae or casks.
   For formulae, take the formula name from `Formula/<name>.rb` inside the tarball, the version from the release tag, and rewrite the top-level `url`, `sha256`, and `version` to point at the mirrored tarball without touching nested `resource` blocks.
   Plain `.tar.gz` assets stay ignored so GoReleaser archives remain skipped.
   Bare binaries carry no package metadata, so the cask name comes from the asset name and the version from the release tag.
   Take each cask architecture from the Mach-O header, never from the file name.
   Remove the quarantine attribute in each cask's `postflight_steps` until the projects sign and notarise with a Developer ID.
+  Verify native Homebrew formula and cask installation on macOS with `tests/native/test_brew_macos.py`.
 - For Scoop, publish Windows bare `.exe` files and `.zip` files that hold one `.exe`, mirrored into the bucket.
   Write one JSON manifest per tool into a bucket repository served over dumb HTTP at `wimpysworld/bucket.git`, with the bucket name `wimpysworld`.
   Scoop requires a `<host>/<user>/<repo>` URL. Scoop verifies the manifest `hash`, not an OpenPGP signature.

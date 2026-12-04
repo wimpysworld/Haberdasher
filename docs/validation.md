@@ -27,7 +27,7 @@ nix flake check "path:$PWD" --no-write-lock-file
 nix flake check "path:$PWD" --no-write-lock-file --no-build --all-systems
 ```
 
-The first command builds the current system's checks. The second evaluates all declared systems. Evaluation does not prove runtime support. Only `x86_64-linux` has native runtime acceptance. ARM Linux and Darwin are evaluation-only. The proof router rejects other systems.
+The first command builds the current system's checks. The second evaluates all declared systems. Evaluation does not prove runtime support. `x86_64-linux` has full native runtime acceptance through `just proof`. `aarch64-darwin` runs native Homebrew acceptance in `tests/native/test_brew_macos.py` (using host Homebrew against loopback `miniserve`). ARM Linux is evaluation-only. The `just proof` router rejects non-`x86_64-linux` systems.
 
 ## Evidence map
 
@@ -38,10 +38,10 @@ The first command builds the current system's checks. The second evaluates all d
 | Locked publication | `tests/unit/test_publish.py`, `test_storage.py` | Bucket locks, `unlock`, conditional writes and deletes, unchanged reruns, late assets, a new latest release that keeps the published version, unsupported assets skipped with one line, interruptions before and after an entry write followed by a full rerun |
 | Hosted workflow | `tests/unit/test_publish_workflow.py` | Workflow gates, step inputs, and the exact publish command, with a synthetic `nix` |
 | Storage clients | `tests/native/test_storage_clients.py` | Native transport against local protocol fixtures, not real R2 permissions |
-| Native adapters | `tests/native/test_{apt,rpm,arch,apk,flatpak,brew,scoop,nix}.py` | Retained state, install/update, rejection cases, signed upstream packages, local HTTP acquisition |
+| Native adapters | `tests/native/test_{apt,rpm,arch,apk,flatpak,brew,brew_macos,scoop,nix}.py` | Retained state, install/update, rejection cases, signed upstream packages, local HTTP acquisition, and native macOS Homebrew formula and cask installs |
 | Nix cache | `tests/unit/test_nix.py`, `tests/native/test_nix.py` | Local fixture flakes published through the locked run, signed substitution with `--max-jobs 0`, rejected unsigned or tampered `narinfo` and NAR files, skipped projects without packages, skipped failed builds, and unchanged reruns that build and write nothing |
 | Served trust | `tests/native/test_pipeline.py` | Fetched public keys, full independent fixture fingerprint, fresh and existing strict clients |
-| Repository pages | `tests/unit/test_site.py`, `test_publish.py`, `tests/native/test_pipeline.py` | Escaping, the file tree with the Flatpak `objects/` line, install sections, the content hash, the plan line, an `index.html` with pinned theme assets in each bucket, and no page write on an unchanged rerun |
+| Repository pages | `tests/unit/test_site.py`, `test_publish.py`, `tests/native/test_pipeline.py` | Escaping, vertical project rail and masthead stats card, GitHub descriptions and homepages, `og.png`, `logo.svg`, and `icons/<slug>` objects, the file tree with folded `objects/`, `tap.git/`, and `wimpysworld/` rows (and no file tree on Nix), Homebrew processor labels, install sections, the content hash, plan reporting, and no page write on an unchanged rerun |
 
 The pipeline covers every asset format except Nix, which takes no release assets. It runs the real CLI with recorded GitHub responses, real native adapters, durable local storage, and loopback HTTP clients. It checks unchanged runs, which write only their locks, and assets added to the latest release. For each format, interruptions before the first entry write and after each entry write, and interruptions during bootstrap key writes, each converge with a full rerun to signed metadata that native clients install with signature checks on. A further rerun writes only its locks.
 
@@ -55,7 +55,7 @@ Run `tests/native/test_pipeline.py` for served-key trust without production URLs
 
 ## CI boundary
 
-`.github/workflows/check.yml` uses pinned checkout and Determinate Nix actions. It runs the same Just setup, build, test, lint, and proof path. Permissions are `contents: read`, with no persisted checkout credentials.
+`.github/workflows/check.yml` uses pinned checkout and Determinate Nix actions. Its `check` job on `ubuntu-24.04` runs the Just setup, tool check, build, test, lint, and `just proof` path. Its parallel `brew-macos` job on `macos-15` sets up the pinned Python environment and runs `tests/native/test_brew_macos.py` against host Homebrew. Permissions are `contents: read`, with no persisted checkout credentials.
 
 `.github/workflows/publish.yml` runs on a six-hour schedule (`17 */6 * * *`) and `workflow_dispatch`. The job requires `HD_PUBLISH_ENABLED == 'true'`, the default branch, and the `publisher` environment. Concurrency does not replace the bucket locks.
 

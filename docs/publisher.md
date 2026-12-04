@@ -18,7 +18,7 @@ Haberdasher derives every other setting:
 
 | Setting | Source |
 | --- | --- |
-| Format | Asset suffix and release layout: `.deb` APT, `.rpm` RPM, `.pkg.tar.zst` and `.pkg.tar.xz` Arch, `.apk` Alpine, `.flatpak` Flatpak, macOS binaries and `.zip` apps Homebrew, and Windows `.exe` and `.zip` apps Scoop. Native inspection confirms the type. Other assets are ignored. Nix takes no assets. It builds the flake of each release tag. |
+| Format | Asset suffix and release layout: `.deb` APT, `.rpm` RPM, `.pkg.tar.zst` and `.pkg.tar.xz` Arch, `.apk` Alpine, `.flatpak` Flatpak, macOS bare binaries, `.zip` apps, and `.homebrew.tar.gz` formula tarballs Homebrew, and Windows `.exe` and `.zip` apps Scoop. Native inspection confirms the type. Plain `.tar.gz` archives and other assets are ignored. Nix takes no assets. It builds the flake of each release tag. |
 | Architecture | Package metadata or binary headers, never the file name |
 | Bucket and public URL | The `PUBLIC` table in `src/haberdasher/config.py` (`haberdasher-nix` and `https://nix.wimpys.world` for `nix`) |
 | APT suite and component | Constants in `src/haberdasher/formats/apt.py`: `stable` and `main`. `Release` has a `Date` and no `Valid-Until`. |
@@ -38,6 +38,8 @@ Each format accepts these architectures:
 | RPM | `x86_64`, `aarch64`, `noarch` | One repository holds every architecture |
 | Arch | `x86_64`, `aarch64`, `any` | `any` packages appear in every `<arch>/` directory and database |
 | Alpine | `x86_64`, `aarch64`, `noarch` | `noarch/` holds the package, and every `<arch>/APKINDEX.tar.gz` lists it, because `apk` fetches from the directory of the package architecture |
+| Homebrew | `arm`, `intel`, `universal` (casks), `any` (formulae) | Mach-O headers give cask architectures, and `.homebrew.tar.gz` formula tarballs carry architecture `any`. The Homebrew page labels them Apple Silicon and Intel |
+| Scoop | `64bit`, `32bit`, `arm64` | PE headers give architectures, and the PE subsystem field picks a Start Menu shortcut for GUI apps or a `bin` entry for console tools. NSIS and Inno Setup installers, plus installers named in `latest.yml`, are skipped |
 | Nix | The publisher's host system, `x86_64-linux` | The binary cache serves the store paths that the host builds. Other systems build locally from the project flake |
 
 Flatpak accepts application bundles for `x86_64` and `aarch64`. A package with another architecture is skipped with one line that names the file and the architecture, for example `apt   skipped tool_1.0_armhf.deb: unsupported APT architecture 'armhf'`. An Android `.apk` is skipped the same way. `just plan` and `just publish` print the same line, and continue with the other assets and sources.
@@ -98,7 +100,7 @@ flatpak  flatpak.wimpys.world          0    2
 14 new packages. Nothing written. Run `just publish` to publish them.
 ```
 
-The plan also reads each published `index.html`. When the page is missing or differs from the page that `just publish` would write, the plan prints one line before the table, for example `apt   would write index.html`, and the summary counts the pages, for example `No new packages. 5 index pages to write.`
+The plan also reads each published `index.html`, `og.png`, `logo.svg`, and any project icon under `icons/`. When an object is missing or differs from what `just publish` would write, the plan prints one line before the table, for example `apt   would write index.html`, and the summary counts the pending pages, preview images, logos, and project icons.
 
 The plan matches packages to the published state by the SHA256 checksum of each release asset, the same test that `just publish` uses to skip a download. It downloads and inspects each new asset, so it skips the same unsupported assets as `just publish`. It does not compare native identities with the published history.
 
@@ -171,7 +173,7 @@ Earlier runs published some objects under the tool's name: `keys/haberdasher.*`,
 
 For each format, a run writes the bootstrap keys and packages, then dependency metadata, then entry metadata, then `haberdasher.json`. A run replaces published entries only on the exact ETag that it read. Objects that the published inventory references never change. A run can overwrite an object that the published inventory does not reference, because an interrupted run can leave one with other signature bytes. RPM and Arch package signatures are not deterministic.
 
-After `haberdasher.json`, a run writes the format's `index.html`. See [Repository pages](#repository-pages).
+After `haberdasher.json`, a run writes the format's `og.png`, `logo.svg`, project icons under `icons/`, and `index.html`. See [Repository pages](#repository-pages).
 
 There is no multi-object atomicity. Split entry/signature pairs can temporarily fail client verification. The publisher retains older referenced objects and performs no deletion or retention change.
 
@@ -179,19 +181,19 @@ There is no multi-object atomicity. Split entry/signature pairs can temporarily 
 
 Each bucket serves one `index.html` with `Cache-Control: public, max-age=300`. `src/haberdasher/site.py` builds it from the bucket's `haberdasher.json`, with no per-project settings. The page shows, in order:
 
-1. The repository name, links to the eight repository sites, a "Works with" row of distribution logos, and an unofficial-repository notice.
-2. For the signed formats (APT, RPM, Arch, Alpine, Flatpak, and Nix), the full signing key fingerprint and one command that prints it. The Homebrew and Scoop pages have no signing-key step, because those repositories are not signed. Their trust comes from HTTPS, the `sha256` in each cask, and the `hash` in each manifest.
-3. The common setup steps for the format. The RPM page has DNF and zypper steps.
-4. One section for each source repository: its name, the package description, a GitHub link, the packages and architectures of its newest published release, and the install command.
-5. The commands that remove the repository.
-6. The published files as nested disclosures, each linked with its size. Flatpak `objects/`, Homebrew `tap.git/`, Scoop `wimpysworld/`, and Nix `nar/` each fold onto one summary line with a file count and a total size.
-7. The date of the last page write.
+1. The repository masthead: repository name, links to the eight repository sites, a "Works with" row of distribution logos, an unofficial-repository notice, and a stats card with the verification method pill, a 2x2 summary grid (Projects, Architectures, Files, Size), and the date of the last page write.
+2. A vertical project rail on desktop (and a select menu on mobile) listing every source repository published in that bucket.
+3. For each source repository, a project panel showing its icon (when available), display name, GitHub description, product homepage link (when distinct from GitHub) and GitHub link, the packages and architectures of its newest published release, and the setup and install steps. For signed formats, the trust step shows the full signing key fingerprint and one command that prints it. The Homebrew and Scoop pages have no signing-key step, because those repositories are not signed. Their trust comes from HTTPS, the `sha256` in each formula or cask (plus `brew trust wimpysworld/tap` for Homebrew 6), and the `hash` in each Scoop manifest. The RPM page switches between DNF and zypper steps.
+4. The commands that remove the repository, aligned beneath the active project panel.
+5. The published files as nested disclosures, each linked with its size. Flatpak `objects/`, Homebrew `tap.git/`, and Scoop `wimpysworld/` each fold onto one summary line with a file count and a total size. The Nix page omits the file tree, because hash-named cache objects are not browsed by hand.
 
-The description comes from package metadata: DEB `Description`, RPM `Summary`, Arch `%DESC%`, APK `T:`, release descriptions for Homebrew and Scoop, and the derivation `meta.description` for Nix. Flatpak inspection stores the untranslated AppStream `summary` in the inventory. A source without a description in one format uses its description from another format in the same run, for example Sidra in Flatpak.
+Display names split hyphenated repository names into capitalised words, such as `Jive Vocals` for `jive-vocals`, unless any segment has two characters or fewer, so `ia-get` keeps its written form. Homebrew labels `arm`, `intel`, `universal`, and formula `any` packages as Apple Silicon and Intel.
 
-Each page loads one µCSS theme and its fonts from pinned jsDelivr URLs with SRI hashes, and distribution logos from pinned `simple-icons` URLs. Browsers do not check SRI for images or for font files that a stylesheet loads. A few lines of inline JavaScript show a copy button beside each command. Without JavaScript, the commands stay selectable.
+Project descriptions and product homepages come from each GitHub repository's metadata and are stored in `haberdasher.json`. Project icons come from each source repository's `pages/icon.svg`, falling back to a square `pages/icon.png` and skipping Tailor's starter placeholder. Validated icons are published under `icons/<slug>.svg` or `icons/<slug>.png` and recorded in `haberdasher.json`.
 
-Each bucket also serves one `logo.svg` with `Content-Type: image/svg+xml` and `Cache-Control: public, max-age=86400`. `site.logo` builds it from the theme's mark, with one fill for light and one for dark backgrounds, and a run writes it when it is missing or differs. Show it with, for example, `[![APT](https://apt.wimpys.world/logo.svg)](https://apt.wimpys.world)`.
+Each page loads one µCSS theme and its fonts from pinned jsDelivr URLs with SRI hashes, and distribution logos from pinned `simple-icons` URLs. Browsers do not check SRI for images or for font files that a stylesheet loads. A few lines of inline JavaScript drive the project selector, package-manager switch, and copy buttons. Without JavaScript, all sections and commands remain visible and selectable.
+
+Each bucket also serves one `og.png` preview image (shipped in `src/haberdasher/og/`) and one `logo.svg` with `Content-Type: image/svg+xml` and `Cache-Control: public, max-age=86400`. `site.logo` builds `logo.svg` from the theme's mark, with one fill for light and one for dark backgrounds, and a run writes each image when it is missing or differs. Show the logo with, for example, `[![APT](https://apt.wimpys.world/logo.svg)](https://apt.wimpys.world)`.
 
 The page embeds a content hash of everything except the date, in `<meta name="haberdasher-content">`. A run writes the page only when it is missing or that hash differs, so an unchanged rerun writes no page. The setup commands share their repository definitions with the native client tests through `apt_sources`, `rpm_repo`, and `pacman_repo` in `src/haberdasher/site.py`.
 
