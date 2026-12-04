@@ -194,7 +194,7 @@ def _fingerprint(value: object) -> str:
 class Policy:
     """Storage and signing key for one publisher run."""
 
-    storage: StoragePolicy = StoragePolicy()
+    storage: StoragePolicy = field(default_factory=StoragePolicy)
     expected_signing_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
