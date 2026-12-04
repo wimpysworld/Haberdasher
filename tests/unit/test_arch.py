@@ -255,12 +255,28 @@ def test_inspect_rejects_unconfigured_architecture(
 
 
 @pytest.mark.parametrize(
-    ("members", "pkginfo"),
+    ("members", "pkginfo", "match"),
     [
-        (b".PKGINFO\n", b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\nx[$(id)] = 1\n"),
-        (b".PKGINFO\n", b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\nPATH = /tmp\n"),
-        (b".PKGINFO\n.PKGINFO\n", b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\n"),
-        (b".PKGINFO\n", b"pkgname = other\npkgver = 0.6.0-1\narch = x86_64\n"),
+        (
+            b".PKGINFO\n",
+            b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\nx[$(id)] = 1\n",
+            r"Unsafe Arch \.PKGINFO",
+        ),
+        (
+            b".PKGINFO\n",
+            b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\nPATH = /tmp\n",
+            r"Unsafe Arch \.PKGINFO",
+        ),
+        (
+            b".PKGINFO\n.PKGINFO\n",
+            b"pkgname = tailor\npkgver = 0.6.0-1\narch = x86_64\n",
+            r"exactly one \.PKGINFO",
+        ),
+        (
+            b".PKGINFO\n",
+            b"pkgname = other\npkgver = 0.6.0-1\narch = x86_64\n",
+            r"\.PKGINFO identity disagrees",
+        ),
     ],
     ids=["array-injection", "env-overwrite", "duplicate-pkginfo", "identity-mismatch"],
 )
@@ -269,6 +285,7 @@ def test_inspect_rejects_malicious_pkginfo_before_repo_add(
     monkeypatch: pytest.MonkeyPatch,
     members: bytes,
     pkginfo: bytes,
+    match: str,
 ) -> None:
     native, runtime = native_arch(tmp_path, monkeypatch)
     real_run = native.run
@@ -280,7 +297,7 @@ def test_inspect_rejects_malicious_pkginfo_before_repo_add(
         return real_run(argv, **kwargs)
 
     monkeypatch.setattr(runtime, "run", run)
-    with pytest.raises(arch.ArchFailure):
+    with pytest.raises(arch.ArchFailure, match=match):
         arch.inspect(
             native.asset("tailor_0.6.0_linux_amd64.pkg.tar.zst"),
             policy=ARCH_POLICY,
