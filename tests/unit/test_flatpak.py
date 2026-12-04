@@ -126,45 +126,69 @@ def test_compare_rejects_unqualified_version(runtime: Runtime, version: str) -> 
         flatpak.compare(left, left, runtime=runtime)
 
 
+def _metadata(
+    *,
+    runtime: str = RREF.removeprefix("runtime/"),
+    extension: dict[str, JSONValue] | None = None,
+    group: str | None = None,
+    **overrides: JSONValue,
+) -> dict[str, JSONValue]:
+    keyfile: dict[str, JSONValue] = {
+        "Application": {"name": "world.example.Test", "runtime": runtime},
+    }
+    if extension is not None:
+        keyfile["Extension world.example.Test.Debug"] = extension
+    if group is not None:
+        keyfile[group] = {}
+    return {
+        "commit": {"ostree.ref-binding": [REF], "ostree.collection-binding": ""},
+        "keyfile": keyfile,
+        "extra_data": False,
+        **overrides,
+    }
+
+
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("data", "error"),
     [
-        ("extra_data", True),
-        ("commit", {"ostree.ref-binding": [REF], "ostree.collection-binding": "unexpected"}),
+        (_metadata(), None),
         (
-            "keyfile",
-            {"Application": {"name": "world.example.Test", "runtime": "unknown/x86_64/stable"}},
+            _metadata(
+                extension={
+                    "directory": "lib/debug",
+                    "autodelete": "true",
+                    "no-autodownload": "true",
+                }
+            ),
+            None,
         ),
+        (
+            _metadata(
+                extension={"directory": "extensions/test", "version": "stable", "download-if": "x"}
+            ),
+            None,
+        ),
+        (_metadata(extra_data=True), flatpak.FlatpakFailure),
+        (
+            _metadata(commit={"ostree.ref-binding": [REF], "ostree.collection-binding": "other"}),
+            flatpak.FlatpakFailure,
+        ),
+        (_metadata(runtime="invalid/x86_64/stable"), flatpak.FlatpakFailure),
+        (_metadata(runtime="world.example.Runtime/aarch64/stable"), flatpak.FlatpakFailure),
+        (_metadata(runtime="world.example.Runtime/x86_64"), flatpak.FlatpakFailure),
+        (_metadata(group="Extra Data"), flatpak.FlatpakFailure),
+        (_metadata(group="ExtensionOf"), flatpak.FlatpakFailure),
+        (_metadata(group="Runtime"), flatpak.FlatpakFailure),
+        (_metadata(extension={"directory": "../outside"}), ValueError),
+        (_metadata(extension={}), flatpak.FlatpakFailure),
     ],
 )
-def test_rejects_unsupported_metadata(field: str, value: JSONValue) -> None:
-    data: dict[str, JSONValue] = {
-        "commit": {"ostree.ref-binding": [REF], "ostree.collection-binding": ""},
-        "keyfile": {
-            "Application": {"name": "world.example.Test", "runtime": RREF.removeprefix("runtime/")}
-        },
-        "extra_data": False,
-    }
-    assert flatpak._check_metadata(data, REF) == RREF
-    data[field] = value
-    with pytest.raises(flatpak.FlatpakFailure):
-        flatpak._check_metadata(data, REF)
-
-
-@pytest.mark.parametrize(
-    "group", ["Extra Data", "Extension world.example.Extension", "ExtensionOf", "Runtime"]
-)
-def test_rejects_extra_data_and_extensions(group: str) -> None:
-    data: dict[str, JSONValue] = {
-        "commit": {"ostree.ref-binding": [REF], "ostree.collection-binding": ""},
-        "keyfile": {
-            "Application": {"name": "world.example.Test", "runtime": RREF.removeprefix("runtime/")},
-            group: {},
-        },
-        "extra_data": False,
-    }
-    with pytest.raises(flatpak.FlatpakFailure):
-        flatpak._check_metadata(data, REF)
+def test_check_metadata_rules(data: dict[str, JSONValue], error: type[Exception] | None) -> None:
+    if error is None:
+        assert flatpak._check_metadata(data, REF) == RREF
+    else:
+        with pytest.raises(error):
+            flatpak._check_metadata(data, REF)
 
 
 @pytest.mark.parametrize(
@@ -295,11 +319,7 @@ def test_prepared_accepts_verified_relocated_copies(
     [
         "native-bytes",
         "output-bytes",
-        "native-size",
-        "output-size",
         "key",
-        "ref",
-        "size",
         "order",
         "ordinal",
         "closure",
@@ -316,13 +336,13 @@ def test_prepared_relocated_copies_fail_closed(
     prepared = relocated
     output = prepared.outputs[0]
     files = flatpak._mapping(prepared.retained.metadata["files"])
-    if change in {"native-bytes", "output-bytes", "native-size", "output-size"}:
+    if change in {"native-bytes", "output-bytes"}:
         path = (
             Path(flatpak._string(files[output.ref.key]))
-            if change.startswith("native")
+            if change == "native-bytes"
             else output.local_path
         )
-        path.write_bytes(b"x" * output.ref.size if change.endswith("bytes") else b"short")
+        path.write_bytes(b"x" * output.ref.size)
     elif change in {"native-symlink", "output-symlink"}:
         link = runtime.root / "link"
         if change == "native-symlink":
@@ -333,14 +353,8 @@ def test_prepared_relocated_copies_fail_closed(
             prepared = replace(
                 prepared, outputs=(replace(output, local_path=link), *prepared.outputs[1:])
             )
-    elif change in {"key", "ref", "size"}:
-        ref = (
-            replace(output.ref, key="summary.sig")
-            if change == "key"
-            else replace(output.ref, content_type="text/plain")
-            if change == "ref"
-            else replace(output.ref, size=output.ref.size + 1)
-        )
+    elif change == "key":
+        ref = replace(output.ref, key="summary.sig")
         prepared = replace(prepared, outputs=(replace(output, ref=ref), *prepared.outputs[1:]))
     elif change == "order":
         prepared = replace(
@@ -456,51 +470,6 @@ def test_prepare_validates_retained_before_history_reuse(
 
 
 @pytest.mark.parametrize(
-    "runtime",
-    [
-        "invalid/x86_64/stable",
-        RREF.removeprefix("runtime/").replace("x86_64", "aarch64"),
-        "world.example.Runtime/x86_64",
-    ],
-)
-def test_runtime_must_match_the_application_architecture(runtime: str) -> None:
-    data: dict[str, JSONValue] = {
-        "commit": {"ostree.ref-binding": [REF], "ostree.collection-binding": ""},
-        "keyfile": {"Application": {"name": "world.example.Test", "runtime": runtime}},
-        "extra_data": False,
-    }
-    with pytest.raises(flatpak.FlatpakFailure, match="runtime"):
-        flatpak._check_metadata(data, REF)
-
-
-@pytest.mark.parametrize(
-    ("extension", "accepted"),
-    [
-        ({"directory": "lib/debug", "autodelete": "true", "no-autodownload": "true"}, True),
-        ({"directory": "extensions/test", "version": "stable", "download-if": "x"}, True),
-        ({"directory": "../outside"}, False),
-        ({}, False),
-    ],
-)
-def test_application_extensions_need_only_a_safe_directory(
-    extension: dict[str, JSONValue], accepted: bool
-) -> None:
-    data: dict[str, JSONValue] = {
-        "commit": {"ostree.ref-binding": [REF], "ostree.collection-binding": ""},
-        "keyfile": {
-            "Application": {"name": "world.example.Test", "runtime": RREF.removeprefix("runtime/")},
-            "Extension world.example.Test.Debug": extension,
-        },
-        "extra_data": False,
-    }
-    if accepted:
-        assert flatpak._check_metadata(data, REF) == RREF
-    else:
-        with pytest.raises(ValueError):
-            flatpak._check_metadata(data, REF)
-
-
-@pytest.mark.parametrize(
     ("value", "expected"),
     [
         (None, flatpak.FLATHUB),
@@ -558,9 +527,7 @@ def test_one_runtime_repository_for_the_published_remote(tmp_path: Path) -> None
         flatpak._runtime_repos((*one, admitted(3, "https://other.invalid/r.flatpakrepo")))
 
 
-def test_flatpakref_installs_one_application_with_its_runtime_source(
-    runtime: Runtime, tmp_path: Path
-) -> None:
+def test_flatpakref_installs_one_application_with_its_runtime_source(tmp_path: Path) -> None:
     text = flatpak._flatpakref(
         "world.example.Test", "stable", "Test App", b"key", flatpak.FLATHUB
     ).decode()

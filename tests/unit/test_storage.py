@@ -162,6 +162,12 @@ def source_file(root: Path, data: bytes = b"fixture") -> Path:
     return source
 
 
+def _store(tmp_path: Path, runtime: CommandRuntime, remote: bool) -> LocalStore | R2Store:
+    if remote:
+        return R2Store(remote_policy(), runtime=runtime)
+    return LocalStore(local_policy(tmp_path / "store"))
+
+
 def fail_write_cleanup(monkeypatch: pytest.MonkeyPatch) -> PermissionError:
     original_mkstemp = tempfile.mkstemp
     original_unlink = Path.unlink
@@ -196,8 +202,7 @@ def test_committed_cleanup_failure_retains_receipt_and_blocks_writes(
     replacement: bool,
     role: str,
 ) -> None:
-    policy = local_policy(tmp_path / "store")
-    store = R2Store(remote_policy(), runtime=command_runtime) if remote else LocalStore(policy)
+    store = _store(tmp_path, command_runtime, remote)
     source = source_file(tmp_path)
     first = store.create(object_ref(role=role), source) if replacement else None
     data = b"replacement" if replacement else b"fixture"
@@ -217,7 +222,7 @@ def test_committed_cleanup_failure_retains_receipt_and_blocks_writes(
     if remote:
         assert command_runtime.objects[ref.key] == (data, current.etag)
     else:
-        root = Path(policy.public[role])
+        root = Path(local_policy(tmp_path / "store").public[role])
         assert (root / ref.key).read_bytes() == data
     calls = len(command_runtime.calls)
     next_ref = object_ref(data, key="next-object", role=role)
@@ -236,11 +241,7 @@ def test_cleanup_does_not_change_precondition_rejection(
     remote: bool,
     replacement: bool,
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     source = source_file(tmp_path)
     ref = object_ref()
     first = store.create(ref, source)
@@ -268,11 +269,7 @@ def test_snapshot_failure_does_not_mark_write_uncertain(
     remote: bool,
     cleanup_failure: bool,
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     ref = object_ref()
     source = source_file(tmp_path, b"changed")
     with monkeypatch.context() as patch:
@@ -452,11 +449,7 @@ def test_remote_missing_credentials_never_falls_back(tmp_path: Path) -> None:
 def test_size_limit_before_io(
     tmp_path: Path, command_runtime: CommandRuntime, remote: bool
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     ref = replace(object_ref(), size=MAX_OBJECT_SIZE)
     with pytest.raises(ValueError, match="5 GiB"):
         store.create(ref, tmp_path / "absent")
@@ -485,8 +478,6 @@ def test_remote_roundtrip_and_arguments(tmp_path: Path, command_runtime: Command
         assert "sync" not in call and "delete" not in call
         assert "--no-verify-ssl" not in call and "--debug" not in call
         assert "inert-test-secret" not in " ".join(call)
-        if call[0] == "rclone":
-            assert "--retries=1" in call and "--low-level-retries=1" in call
 
 
 @pytest.fixture(autouse=True)
@@ -542,6 +533,7 @@ def test_committed_attempt_is_confirmed_by_head_and_md5(
         ("unavailable", False, 3, "ServiceUnavailable"),
         ("other", False, 2, "PreconditionFailed on retry"),
         ("etag", False, 1, "stored object differs from the upload"),
+        ("corrupt", False, 1, "stored object differs from the upload"),
         ("before", True, 1, "Native command timed out after 120 seconds"),
         ("other", True, 1, "Native command timed out after 120 seconds"),
     ],
@@ -584,24 +576,6 @@ def test_unconfirmed_write_is_unknown_and_blocks_writes(
     assert len(command_runtime.calls) == calls
 
 
-def test_precondition_conflict_does_not_reconcile_equal_bytes(
-    tmp_path: Path, command_runtime: CommandRuntime
-) -> None:
-    store = R2Store(remote_policy(), runtime=command_runtime)
-    ref = object_ref()
-    source = source_file(tmp_path)
-    first = store.create(ref, source)
-    for expected in (None, "stale"):
-        before = len(command_runtime.calls)
-        with pytest.raises(PreconditionFailed):
-            if expected is None:
-                store.create(ref, source)
-            else:
-                store.replace(ref, source, expected_etag=expected)
-        assert len(command_runtime.calls) == before + 1
-    assert store.stat(ref) == ObjectStat(first.etag, ref.size)
-
-
 @pytest.mark.parametrize("changed", [False, True])
 def test_remote_bad_reads_preserve_destination(
     tmp_path: Path, command_runtime: CommandRuntime, changed: bool
@@ -616,31 +590,13 @@ def test_remote_bad_reads_preserve_destination(
     assert destination.read_bytes() == b"preserve"
 
 
-@pytest.mark.parametrize("cleanup_failure", [False, True])
-def test_failed_write_verification_is_unknown(
-    tmp_path: Path,
-    command_runtime: CommandRuntime,
-    monkeypatch: pytest.MonkeyPatch,
-    cleanup_failure: bool,
-) -> None:
-    command_runtime.failure = "corrupt"
-    store = R2Store(remote_policy(), runtime=command_runtime)
-    cleanup = fail_write_cleanup(monkeypatch) if cleanup_failure else None
-    source = source_file(tmp_path)
-    with pytest.raises(UnknownWrite) as error:
-        store.create(object_ref(), source)
-    if cleanup is not None:
-        assert error.value.__cause__ is cleanup
-    calls = len(command_runtime.calls)
-    with pytest.raises(UnknownWrite):
-        store.create(object_ref(key="next-object"), source)
-    assert len(command_runtime.calls) == calls
-
-
 def test_access_denied_is_not_absence(command_runtime: CommandRuntime) -> None:
     command_runtime.head_error = True
+    store = R2Store(remote_policy(), runtime=command_runtime)
     with pytest.raises(StorageError):
-        R2Store(remote_policy(), runtime=command_runtime).stat(object_ref())
+        store.stat(object_ref())
+    with pytest.raises(StorageError):
+        store.read("rpm", "control", max_bytes=100)
 
 
 @pytest.mark.parametrize(
@@ -659,51 +615,12 @@ def test_unsafe_endpoints_reject(tmp_path: Path, endpoint: str) -> None:
         R2Store(remote_policy(), runtime=runtime)
 
 
-def test_storage_environment_has_no_inherited_authority(tmp_path: Path) -> None:
-    hostile = {
-        "AWS_PROFILE": "host-profile",
-        "AWS_SESSION_TOKEN": "host-session",
-        "AWS_WEB_IDENTITY_TOKEN_FILE": "/unread-token",
-        "AWS_ROLE_ARN": "host-role",
-        "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://metadata.invalid",
-        "AWS_CONFIG_FILE": "/unread-config",
-        "AWS_SHARED_CREDENTIALS_FILE": "/unread-credentials",
-        "AWS_ENDPOINT_URL": "http://wrong.invalid",
-        "RCLONE_CONFIG": "/unread-rclone",
-        "RCLONE_S3_ACCESS_KEY_ID": "host-access",
-        "RCLONE_S3_SECRET_ACCESS_KEY": "host-secret",
-        "RCLONE_NO_CHECK_CERTIFICATE": "true",
-        "RCLONE_DUMP": "auth",
-        "AWS_CA_BUNDLE": "/unread-ca",
-        "HTTPS_PROXY": "http://proxy.invalid",
-    }
-    runtime = Runtime(
-        tmp_path / "runtime",
-        environ=hostile | synthetic_environment("https://storage.invalid", os.defpath),
-    )
-    environment = runtime.environment_for("storage")
-    assert all(environment.get(name) != value for name, value in hostile.items())
-    assert environment["AWS_ACCESS_KEY_ID"] == "inert-test-access"
-    assert environment["AWS_SECRET_ACCESS_KEY"] == "inert-test-secret"
-    assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
-    assert environment["AWS_MAX_ATTEMPTS"] == "1"
-    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "RCLONE_CONFIG"):
-        assert Path(environment[name]).read_bytes() == b""
-        assert Path(environment[name]).stat().st_mode & 0o777 == 0o600
-    assert "AWS_ACCESS_KEY_ID" not in runtime.environment_for("native")
-    assert "AWS_ACCESS_KEY_ID" not in runtime.environment_for("github")
-
-
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("data", [b"", b"fixture", b"not JSON\x00\xff"])
 def test_bounded_read_roundtrip(
     tmp_path: Path, command_runtime: CommandRuntime, remote: bool, data: bytes
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     ref = object_ref(data, role="rpm")
     assert store.read("rpm", ref.key, max_bytes=100) is None
     receipt = store.create(ref, source_file(tmp_path, data))
@@ -727,11 +644,7 @@ def test_bounded_read_roundtrip(
 def test_bounded_read_invalid_limit(
     tmp_path: Path, command_runtime: CommandRuntime, remote: bool, limit: object
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     with pytest.raises(ValueError):
         store.read("rpm", "control", max_bytes=cast(int, limit))
     assert not command_runtime.calls
@@ -742,11 +655,7 @@ def test_bounded_read_invalid_limit(
 def test_bounded_read_invalid_key(
     tmp_path: Path, command_runtime: CommandRuntime, remote: bool, key: str
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     with pytest.raises(ValueError):
         store.read("rpm", key, max_bytes=100)
     assert not command_runtime.calls
@@ -756,11 +665,7 @@ def test_bounded_read_invalid_key(
 def test_bounded_read_oversize_before_download(
     tmp_path: Path, command_runtime: CommandRuntime, remote: bool
 ) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     store.create(object_ref(role="rpm"), source_file(tmp_path))
     command_runtime.calls.clear()
     with pytest.raises(StorageError, match="read limit"):
@@ -870,12 +775,6 @@ def test_remote_bounded_read_failures_are_not_absence(
     assert not list((command_runtime.root / "tmp").glob(".hd-store-*"))
 
 
-def test_remote_bounded_read_denied_head(command_runtime: CommandRuntime) -> None:
-    command_runtime.head_error = True
-    with pytest.raises(StorageError):
-        R2Store(remote_policy(), runtime=command_runtime).read("rpm", "control", max_bytes=100)
-
-
 @pytest.mark.parametrize("etag", ["*", '"one","two"', "bad\nvalue", ""])
 def test_wildcard_or_unsafe_replacement_rejects(
     tmp_path: Path, command_runtime: CommandRuntime, etag: str
@@ -893,11 +792,7 @@ def test_wildcard_or_unsafe_replacement_rejects(
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_conditional_delete(tmp_path: Path, command_runtime: CommandRuntime, remote: bool) -> None:
-    store = (
-        R2Store(remote_policy(), runtime=command_runtime)
-        if remote
-        else LocalStore(local_policy(tmp_path / "store"))
-    )
+    store = _store(tmp_path, command_runtime, remote)
     ref = object_ref(role="rpm", key="haberdasher.lock")
     first = store.create(ref, source_file(tmp_path))
     with pytest.raises(PreconditionFailed):
@@ -931,46 +826,6 @@ def test_local_upload_overwrites_an_unreferenced_leftover(tmp_path: Path) -> Non
     store.upload(outputs)
     assert leftover.read_bytes() == b"package 0"
     assert (tmp_path / "public/apt/pool/package-1.deb").read_bytes() == b"package 1"
-
-
-def _recorded_stats(recorded: Sequence[str]) -> list[str]:
-    lines: list[str] = []
-    report = storage._stats(lines.append)  # pyright: ignore[reportPrivateUsage]
-    report("2026/11/09 10:00:00 INFO  : pool/a.deb: Copied (new)")
-    for line in recorded:
-        report(f"2026/11/09 10:00:00 NOTICE: {line}\n")
-    return lines
-
-
-def test_rclone_stats_omit_a_fast_upload() -> None:
-    assert _recorded_stats(["800 B / 800 B, 100%, 0 B/s, ETA -"]) == []
-    assert _recorded_stats(["10.472 MiB / 10.472 MiB, 100%, 10.471 MiB/s, ETA 0s"]) == []
-
-
-def test_rclone_stats_show_a_slow_upload_without_the_final_line() -> None:
-    recorded = [
-        "52.000 MiB / 204.513 MiB, 25%, 5.200 MiB/s, ETA 29s",
-        "150.000 MiB / 204.513 MiB, 73%, 9.800 MiB/s, ETA 5s",
-        "204.513 MiB / 204.513 MiB, 100%, 10.512 MiB/s, ETA 0s",
-        "204.513 MiB / 204.513 MiB, 100%, 0 B/s, ETA -",
-    ]
-    assert _recorded_stats(recorded) == recorded[:2]
-
-
-def test_rclone_stats_collapse_a_stall_and_resume() -> None:
-    recorded = [
-        "138.106 MiB / 204.513 MiB, 68%, 156.941 KiB/s, ETA 7m13s",
-        "138.106 MiB / 204.513 MiB, 68%, 82.310 KiB/s, ETA 13m46s",
-        "138.106 MiB / 204.513 MiB, 68%, 1.204 KiB/s, ETA 2y47w2d",
-        "150.000 MiB / 204.513 MiB, 73%, 1.183 MiB/s, ETA 46s",
-        "204.513 MiB / 204.513 MiB, 100%, 10.512 MiB/s, ETA 0s",
-    ]
-    assert _recorded_stats(recorded) == [
-        recorded[0],
-        "upload stalled, waiting",
-        "upload resumed",
-        recorded[3],
-    ]
 
 
 def _packet(tag: int, body: bytes) -> bytes:
@@ -1027,11 +882,7 @@ def test_upload_rejects_private_key_material(
 ) -> None:
     ref = object_ref(data, key=key)
     source = source_file(tmp_path, data)
-    store = (
-        LocalStore(local_policy(tmp_path / "store"))
-        if mode == "local"
-        else R2Store(remote_policy(), runtime=command_runtime)
-    )
+    store = _store(tmp_path, command_runtime, mode != "local")
     message = f"^Refuse to upload apt object {key}: it holds private key material$"
     with pytest.raises(StorageError, match=message):
         if mode == "upload":

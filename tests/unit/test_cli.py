@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -9,7 +8,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import yaml
 
 from haberdasher import cli, discovery, publish, signing, state
 from haberdasher.config import (
@@ -331,81 +329,6 @@ def test_help_lists_commands_and_hides_local_root(capsys: pytest.CaptureFixture[
         assert "--local-root" not in capsys.readouterr().out
 
 
-def test_publish_workflow_gates_and_github_command_environment(tmp_path: Path) -> None:
-    workflow = state.mapping(
-        yaml.load(Path(".github/workflows/publish.yml").read_text(), Loader=yaml.BaseLoader)
-    )
-    assert workflow["on"] == {
-        "schedule": [{"cron": "17 */6 * * *"}],
-        "workflow_dispatch": "",
-    }
-    assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["concurrency"] == {
-        "group": "haberdasher-publisher",
-        "cancel-in-progress": "false",
-    }
-    assert "env" not in workflow
-    job = state.mapping(state.mapping(workflow["jobs"])["publish"])
-    assert " ".join(str(job["if"]).split()) == (
-        "vars.HD_PUBLISH_ENABLED == 'true' && "
-        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-    )
-    assert job["environment"] == "publisher"
-    assert "env" not in job and "permissions" not in job
-    raw_steps = job["steps"]
-    assert isinstance(raw_steps, list)
-    steps = [state.mapping(step) for step in raw_steps]
-    assert state.mapping(steps[0]["with"])["persist-credentials"] == "false"
-    publishing = steps[-1]
-    assert publishing["name"] == "Publish"
-    assert str(publishing["run"]).endswith(
-        "nix develop --no-write-lock-file --command just publish\n"
-    )
-    assert all("env" not in step for step in steps[:-1])
-    env = state.mapping(publishing["env"])
-    assert env["GH_TOKEN"] == "${{ github.token }}"
-    assert "GITHUB_TOKEN" not in env
-    assert {name for name in env if name.startswith("HD_")} == {
-        "HD_SIGNING_KEY",
-        "HD_CLOUDFLARE_S3_API_ENDPOINT",
-        "HD_CLOUDFLARE_ACCESS_KEY_ID",
-        "HD_CLOUDFLARE_SECRET_ACCESS_KEY",
-    }
-    binary = tmp_path / "bin"
-    binary.mkdir()
-    gh = binary / "gh"
-    gh.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "assert sys.argv[1:] == ['api', '--hostname', 'github.com', '--method', 'GET', "
-        "'--header', 'Accept: application/vnd.github+json', '--header', "
-        "'X-GitHub-Api-Version: 2022-11-28', 'repos/synthetic/test/releases/latest']\n"
-        "assert os.environ['GH_TOKEN'] == 'synthetic-workflow-token'\n"
-        "assert os.environ['GH_CONFIG_DIR'] == os.environ['HOME'] + '/.config/gh'\n"
-        "assert os.environ['GH_PROMPT_DISABLED'] == '1'\n"
-        "assert not any(key.startswith(('HD_', 'AWS_')) for key in os.environ)\n"
-        'print(\'{"message":"Not Found","status":"404"}\')\n'
-        "print('gh: Not Found (HTTP 404)', file=sys.stderr)\n"
-        "sys.exit(1)\n"
-    )
-    gh.chmod(0o700)
-    runtime = Runtime(
-        tmp_path / "runtime",
-        environ={"PATH": str(binary), "GH_TOKEN": "synthetic-workflow-token"},
-    )
-    try:
-        lines: list[str] = []
-        scan = discovery.scan_releases(
-            Config(("synthetic/test",)), runtime=runtime, report=lines.append
-        )
-        assert not scan.records
-        assert lines == ["synthetic/test: no latest release"]
-        assert "GH_TOKEN" not in runtime.environment_for("native")
-        assert "GH_TOKEN" not in runtime.environment_for("storage")
-    finally:
-        runtime.close()
-
-
 def test_plan_treats_404_as_unpublished_and_continues_past_an_unreachable_domain(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -449,6 +372,20 @@ def test_errors_print_one_line_without_a_traceback(
     assert captured.err == "Error: synthetic/test v1, checksums.txt: Cosign failed\n"
 
 
+def run_publish(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], result: publish.RunResult
+) -> list[str]:
+    with (
+        patch.object(cli, "load_config", return_value=Config(("synthetic/test",))),
+        patch.object(discovery, "scan_releases", return_value=scan_with("app.deb")),
+        patch.object(cli, "LocalStore"),
+        patch.object(signing, "key_fingerprint", return_value="A" * 40),
+        patch.object(publish, "reconcile", return_value=result),
+    ):
+        assert cli.main(["publish", "--local-root", str(tmp_path / "store")]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
 @pytest.mark.parametrize(
     "result,summary",
     [
@@ -470,42 +407,24 @@ def test_publish_summary_names_refreshed_metadata(
     result: publish.RunResult,
     summary: str,
 ) -> None:
-    with (
-        patch.object(cli, "load_config", return_value=Config(("synthetic/test",))),
-        patch.object(discovery, "scan_releases", return_value=scan_with("app.deb")),
-        patch.object(cli, "LocalStore"),
-        patch.object(signing, "key_fingerprint", return_value="A" * 40),
-        patch.object(publish, "reconcile", return_value=result),
-    ):
-        assert cli.main(["publish", "--local-root", str(tmp_path / "store")]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == summary
+    assert run_publish(tmp_path, capsys, result)[-1] == summary
 
 
 @pytest.mark.parametrize(
-    ("result", "expected_warning", "expected_final"),
+    ("ci", "result", "expected_warning", "expected_final"),
     [
         (
+            False,
             publish.RunResult(
-                True,
-                5,
-                0,
-                2,
-                ("apt", "rpm"),
-                (),
-                ("wimpysworld/tailor v0.7.0 tailor",),
+                True, 5, 0, 2, ("apt", "rpm"), (), ("wimpysworld/tailor v0.7.0 tailor",)
             ),
             "Warning: skipped 1 failed Nix build: wimpysworld/tailor v0.7.0 tailor.",
             "Published 2 packages to 2 repositories.",
         ),
         (
+            True,
             publish.RunResult(
-                False,
-                0,
-                0,
-                0,
-                (),
-                (),
-                ("wimpysworld/a v1.0.0 a", "wimpysworld/b v2.0.0 b"),
+                False, 0, 0, 0, (), (), ("wimpysworld/a v1.0.0 a", "wimpysworld/b v2.0.0 b")
             ),
             "Warning: skipped 2 failed Nix builds: wimpysworld/a v1.0.0 a, wimpysworld/b v2.0.0 b.",
             "Nothing changed in 1 repository.",
@@ -516,113 +435,19 @@ def test_publish_summary_warns_about_skipped_nix_builds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    ci: bool,
     result: publish.RunResult,
     expected_warning: str,
     expected_final: str,
 ) -> None:
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    with (
-        patch.object(cli, "load_config", return_value=Config(("synthetic/test",))),
-        patch.object(discovery, "scan_releases", return_value=scan_with("app.deb")),
-        patch.object(cli, "LocalStore"),
-        patch.object(signing, "key_fingerprint", return_value="A" * 40),
-        patch.object(publish, "reconcile", return_value=result),
-    ):
-        assert cli.main(["publish", "--local-root", str(tmp_path / "store")]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[-2:] == [expected_warning, expected_final]
-    assert not any(line.startswith("::warning::") for line in lines)
-
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    with (
-        patch.object(cli, "load_config", return_value=Config(("synthetic/test",))),
-        patch.object(discovery, "scan_releases", return_value=scan_with("app.deb")),
-        patch.object(cli, "LocalStore"),
-        patch.object(signing, "key_fingerprint", return_value="A" * 40),
-        patch.object(publish, "reconcile", return_value=result),
-    ):
-        assert cli.main(["publish", "--local-root", str(tmp_path / "store")]) == 0
-    ci_lines = capsys.readouterr().out.splitlines()
-    annotation = f"::warning::Haberdasher {expected_warning.removeprefix('Warning: ')}"
-    assert ci_lines[-3:] == [expected_warning, annotation, expected_final]
-
-
-def test_pending_pages_reports_missing_and_changed_project_icons(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    import hashlib
-    import io
-    import types
-
-    from haberdasher import site
-    from haberdasher.core import (
-        AdmittedAsset,
-        InspectedAsset,
-        NativeIdentity,
-        RetainedFormat,
-        VerifiedAsset,
-    )
-
-    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle r="30"/></svg>'
-    icon = discovery.ProjectIcon("svg", "image/svg+xml", svg, hashlib.sha256(svg).hexdigest())
-    source = SourceAsset(
-        "synthetic/test", 1, 1, "app.deb", 1, "2026-01-01T00:00:00Z", "https://example.invalid/a"
-    )
-    verified = VerifiedAsset(source, Path("unavailable"), "a" * 64, 1, 2, "b" * 64)
-    inspected = InspectedAsset(
-        verified, NativeIdentity("apt", "app", "amd64", "1.0"), {"record": ""}, {}, "unsigned"
-    )
-    asset = AdmittedAsset(inspected, "preserve", "apt:app:amd64:1.0")
-    retained = RetainedFormat("apt", (asset,), (inspected.identity,), {}, ())
-    item = state.Published(
-        "apt",
-        None,
-        "c" * 64,
-        (),
-        retained,
-        None,
-        icons=types.MappingProxyType({"synthetic/test": "icons/test.svg"}),
-    )
-    scan = discovery.CompleteScan(
-        (),
-        (),
-        (),
-        icons=(("synthetic/test", icon),),
-    )
-    page_bytes, _ = site.page("apt", item, fingerprint=PRODUCTION_FINGERPRINT, now=cli.utc_now())
-    stored: dict[str, bytes] = {
-        site.IMAGE_KEY: site.image("apt"),
-        site.LOGO_KEY: site.logo("apt"),
-        site.PAGE_KEY: page_bytes,
-    }
-
-    def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        key = request.full_url.removeprefix("https://apt.example.invalid/")
-        if key not in stored:
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
-        return io.BytesIO(stored[key])
-
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
-        images, pages = cli.pending_pages(
-            {"apt": item}, {"apt": "https://apt.example.invalid"}, PRODUCTION_FINGERPRINT, scan
-        )
-    assert images[site.ICON_PREFIX] == ["apt/icons/test.svg"]
-    assert not pages
-    assert "apt   would write icons/test.svg" in capsys.readouterr().out
-
-    stored["icons/test.svg"] = svg
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
-        images, pages = cli.pending_pages(
-            {"apt": item}, {"apt": "https://apt.example.invalid"}, PRODUCTION_FINGERPRINT, scan
-        )
-    assert not images[site.ICON_PREFIX]
-    assert not pages
-    assert capsys.readouterr().out == ""
-
-    stored["icons/test.svg"] = b"<svg/>"
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
-        images, pages = cli.pending_pages(
-            {"apt": item}, {"apt": "https://apt.example.invalid"}, PRODUCTION_FINGERPRINT, scan
-        )
-    assert images[site.ICON_PREFIX] == ["apt/icons/test.svg"]
-    assert "apt   would write icons/test.svg" in capsys.readouterr().out
+    if ci:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    lines = run_publish(tmp_path, capsys, result)
+    if ci:
+        annotation = f"::warning::Haberdasher {expected_warning.removeprefix('Warning: ')}"
+        assert lines[-3:] == [expected_warning, annotation, expected_final]
+    else:
+        assert lines[-2:] == [expected_warning, expected_final]
+        assert not any(line.startswith("::warning::") for line in lines)

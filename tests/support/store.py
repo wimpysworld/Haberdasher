@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import struct
 import threading
+import zlib
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,6 +46,22 @@ def synthetic_environment(endpoint: str, path: str) -> dict[str, str]:
         "HD_CLOUDFLARE_ACCESS_KEY_ID": "inert-test-access",
         "HD_CLOUDFLARE_SECRET_ACCESS_KEY": "inert-test-secret",
     }
+
+
+def png_bytes(
+    width: int, height: int | None = None, *, bad_crc: bool = False, chunk_type: bytes = b"IHDR"
+) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", width, width if height is None else height, 8, 6, 0, 0, 0)
+    crc = zlib.crc32(chunk_type + ihdr) & 0xFFFFFFFF
+    if bad_crc:
+        crc ^= 0xFF
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", len(ihdr))
+        + chunk_type
+        + ihdr
+        + struct.pack(">I", crc)
+    )
 
 
 @dataclass

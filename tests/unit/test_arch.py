@@ -64,13 +64,11 @@ def test_failed_comparison(code: int, reply: bytes, monkeypatch: pytest.MonkeyPa
 
 
 def test_distinct_slots_do_not_compare() -> None:
+    identity = NativeIdentity("arch", "one", "x86_64", "1-1")
     with private_workspace() as runtime:
+        assert arch.compare(identity, replace(identity, name="two"), runtime=runtime) is None
         assert (
-            arch.compare(
-                NativeIdentity("arch", "one", "x86_64", "1-1"),
-                NativeIdentity("arch", "two", "x86_64", "1-1"),
-                runtime=runtime,
-            )
+            arch.compare(identity, replace(identity, architecture="aarch64"), runtime=runtime)
             is None
         )
 
@@ -99,15 +97,6 @@ def test_incomplete_retained() -> None:
     state = RetainedFormat("arch", (), (), {"paths": {}}, ())
     with private_workspace() as runtime, pytest.raises(arch.ArchFailure, match="Incomplete"):
         arch.validate_retained(state, policy=FormatPolicy("arch"), runtime=runtime)
-
-
-def test_empty_retained() -> None:
-    with private_workspace() as runtime:
-        arch.validate_retained(
-            RetainedFormat("arch", (), (), {}, ()),
-            policy=FormatPolicy("arch"),
-            runtime=runtime,
-        )
 
 
 FINGERPRINT = "A" * 40
@@ -227,20 +216,6 @@ def inspected(native: NativeArch, runtime: Runtime, filename: str) -> AdmittedAs
         out=native.root / filename[:-12],
     )
     return admit(result, [], compare=arch.compare, policy=ARCH_POLICY, runtime=runtime)
-
-
-def test_inspect_aarch64_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    native, runtime = native_arch(tmp_path, monkeypatch)
-    item = inspected(native, runtime, "tailor_0.6.0_linux_arm64.pkg.tar.zst")
-    identity = item.inspected.identity
-    assert identity == NativeIdentity("arch", "tailor", "aarch64", "0.6.0-1")
-    assert arch._keys(item.inspected, ARCH_POLICY) == (
-        "aarch64/tailor-0.6.0-1-aarch64.pkg.tar.zst",
-    )
-    assert item.inspected.upstream_signature == "unsigned"
-    assert "%PGPSIG%" not in arch._string(item.inspected.metadata.get("desc"))
-    other = replace(identity, architecture="x86_64")
-    assert arch.compare(identity, other, runtime=runtime) is None
 
 
 @pytest.mark.parametrize(

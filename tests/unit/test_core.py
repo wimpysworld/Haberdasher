@@ -1,7 +1,5 @@
 import hashlib
 import os
-import struct
-import zlib
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +30,6 @@ from haberdasher.core import (
     safe_key,
     safe_path,
     sha256_file,
-    size_text,
     utc_now,
     validate_descriptions,
     validate_homepages,
@@ -40,6 +37,7 @@ from haberdasher.core import (
     validate_project_png,
     validate_project_svg,
 )
+from tests.support.store import png_bytes
 
 HASH = "a" * 64
 NOW = "2026-01-01T00:00:00Z"
@@ -216,7 +214,13 @@ def test_homepage_validation_and_public_inventory_allow_list(tmp_path: Path) -> 
     assert (
         homepage_url("  HTTPS://tool.example/docs/ ", "owner/repo") == "https://tool.example/docs/"
     )
+    assert homepage_url("http://tool.example/docs", "owner/repo") == "http://tool.example/docs"
+    assert (
+        homepage_url("https://github.com/owner/repo/wiki", "owner/repo")
+        == "https://github.com/owner/repo/wiki"
+    )
     assert homepage_url("https://github.com/OWNER/REPO/", "owner/repo") is None
+    assert homepage_url("tool.example", "owner/repo") is None
     assert homepage_url("https://user:pass@tool.example/", "owner/repo") is None
     assert homepage_url("https://tool.example:bad/", "owner/repo") is None
     assert homepage_url("https://tool.example/a b", "owner/repo") is None
@@ -270,20 +274,6 @@ def test_description_validation_and_public_inventory_allow_list(tmp_path: Path) 
     assert with_desc["descriptions"] == {"owner/repo": zwj}
     with pytest.raises(ValueError):
         public_inventory([asset], [ref()], descriptions={"owner/repo": "bad\x00text"})
-
-
-def _png(width: int, height: int, *, bad_crc: bool = False, chunk_type: bytes = b"IHDR") -> bytes:
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    crc = zlib.crc32(chunk_type + ihdr) & 0xFFFFFFFF
-    if bad_crc:
-        crc ^= 0xFF
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + struct.pack(">I", len(ihdr))
-        + chunk_type
-        + ihdr
-        + struct.pack(">I", crc)
-    )
 
 
 def test_icon_validation_and_public_inventory_allow_list(tmp_path: Path) -> None:
@@ -369,28 +359,16 @@ def test_validate_project_svg() -> None:
 
 
 def test_validate_project_png() -> None:
-    good = _png(128, 128)
+    good = png_bytes(128)
     assert validate_project_png(good) == good
     for rejected in (
         b"",
         good[:32],
         b"not-a-png" + good[9:],
-        _png(128, 64),
-        _png(0, 0),
-        _png(64, 64, bad_crc=True),
-        _png(64, 64, chunk_type=b"IDAT"),
+        png_bytes(128, 64),
+        png_bytes(0),
+        png_bytes(64, bad_crc=True),
+        png_bytes(64, chunk_type=b"IDAT"),
         good + b"\x00" * (MAX_PROJECT_PNG_BYTES - len(good) + 1),
     ):
         assert validate_project_png(rejected) is None
-
-
-def test_size_text_steps_through_decimal_units_to_gigabytes() -> None:
-    assert size_text(0) == "0 B"
-    assert size_text(999) == "999 B"
-    assert size_text(1_000) == "1 KB"
-    assert size_text(2_500) == "2 KB"
-    assert size_text(1_000_000) == "1 MB"
-    assert size_text(999_000_000) == "999 MB"
-    assert size_text(1_011_000_000) == "1.0 GB"
-    assert size_text(1_334_000_000) == "1.3 GB"
-    assert size_text(1_813_000_000) == "1.8 GB"

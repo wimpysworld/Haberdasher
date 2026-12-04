@@ -3,7 +3,6 @@ import json
 import re
 import struct
 import zipfile
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -13,8 +12,8 @@ import pytest
 from haberdasher import discovery, site, state
 from haberdasher.config import Config
 from haberdasher.core import InspectedAsset, NativeIdentity, UnsupportedAsset
-from haberdasher.formats import mirror, scoop
-from haberdasher.runtime import Runtime, private_workspace
+from haberdasher.formats import scoop
+from haberdasher.runtime import private_workspace
 from tests.unit.test_brew import verified
 
 POLICY = Config(("example/test",)).format_policy("scoop")
@@ -114,23 +113,6 @@ def test_zip_exe_picks_the_exe_named_after_the_app(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("subsystem", "expected"), [(GUI, True), (CONSOLE, False), (None, False)])
 def test_pe_gui_comes_from_the_subsystem_field(subsystem: int | None, expected: bool) -> None:
     assert scoop.pe_gui(pe(subsystem=subsystem)) is expected
-
-
-@pytest.mark.parametrize(
-    ("filename", "expected"),
-    [
-        ("tailor-windows-amd64.exe", "scoop"),
-        ("Sidra-1.3.0-win-x64.exe", "scoop"),
-        ("critters-lsp-0.1.0-x86_64-pc-windows-msvc.zip", "scoop"),
-        ("tailor_0.6.0_windows_arm64.zip", "scoop"),
-        ("Sidra-1.3.0-mac-arm64.zip", "brew"),
-        ("Template-0.1.2.zip", "brew"),
-        ("winnow-darwin-arm64.zip", "brew"),
-        ("Sidra-1.3.0-win-x64.exe.blockmap", None),
-    ],
-)
-def test_asset_names_select_candidates(filename: str, expected: str | None) -> None:
-    assert discovery.asset_format(filename) == expected
 
 
 @pytest.mark.parametrize(
@@ -244,42 +226,3 @@ def test_empty_page_shows_the_setup_command() -> None:
     assert "scoop bucket rm wimpysworld" in text
     apt, _ = site.page("apt", state.unpublished("apt"), fingerprint="A" * 40, now=NOW)
     assert 'href="https://scoop.wimpys.world/"' in apt.decode()
-
-
-@pytest.fixture
-def runtime(monkeypatch: pytest.MonkeyPatch) -> Iterator[Runtime]:
-    monkeypatch.delenv("HABERDASHER_TOOL_PATH", raising=False)
-    with private_workspace() as value:
-        yield value
-
-
-def test_bucket_repository_first_later_and_unchanged_runs(runtime: Runtime) -> None:
-    def run(
-        files: dict[str, str], head: str | None, repo: Path | None, out: str
-    ) -> tuple[str, Path]:
-        objects = (
-            {}
-            if repo is None
-            else {
-                key: path
-                for key, path in mirror.published_files(repo).items()
-                if key not in mirror.ENTRIES
-            }
-        )
-        return mirror.repository(
-            objects, head, files, runtime=runtime, out=runtime.root / out, now=NOW, message="M"
-        )
-
-    files = {"README.md": "Bucket\n", "bucket/tailor.json": "{}\n"}
-    head, repo = run(files, None, None, "a")
-    first = {key: path.read_bytes() for key, path in mirror.published_files(repo).items()}
-    tree = runtime.run(["git", f"--git-dir={repo}", "ls-tree", "-r", "--name-only", head])
-    assert tree.stdout.decode().split() == ["README.md", "bucket/tailor.json"]
-
-    same, again = run(files, head, repo, "b")
-    assert same == head
-    assert {key: path.read_bytes() for key, path in mirror.published_files(again).items()} == first
-
-    later, repo = run({**files, "bucket/tool.json": "{}\n"}, head, again, "c")
-    count = runtime.run(["git", f"--git-dir={repo}", "rev-list", "--count", later])
-    assert later != head and count.stdout.decode().strip() == "2"

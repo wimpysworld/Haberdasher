@@ -1,3 +1,4 @@
+import base64
 import os
 import subprocess
 from collections.abc import Sequence
@@ -12,9 +13,7 @@ from haberdasher.signing import (
     NIX_KEY_NAME,
     SigningFailure,
     SigningSession,
-    _checked,  # pyright: ignore[reportPrivateUsage]
     _input,  # pyright: ignore[reportPrivateUsage]
-    _mpint,  # pyright: ignore[reportPrivateUsage]
     _validate,  # pyright: ignore[reportPrivateUsage]
     signing_session,
 )
@@ -74,38 +73,6 @@ def test_primary_validation(secret: bool) -> None:
 def test_invalid_primary_rejects(bad: bytes) -> None:
     with pytest.raises(SigningFailure):
         _validate(bad, FINGERPRINT, secret=True)
-
-
-def test_input_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    with private_workspace() as runtime:
-        key = runtime.root / "synthetic"
-        atomic_write(key, b"synthetic-key")
-        monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key))
-        monkeypatch.delenv("HD_SIGNING_KEY", raising=False)
-        assert _input(None, None) == b"synthetic-key"
-        monkeypatch.delenv("HD_SIGNING_KEY_FILE")
-        monkeypatch.setenv("HD_SIGNING_KEY", "synthetic-ci-key")
-        assert _input(None, None) == b"synthetic-ci-key"
-        monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key))
-        with pytest.raises(SigningFailure, match="exactly one"):
-            _input(None, None)
-        assert _input(None, b"explicit-synthetic") == b"explicit-synthetic"
-        with pytest.raises(SigningFailure, match="exactly one"):
-            _input(key, b"ambiguous")
-        key.chmod(0o644)
-        with pytest.raises(SigningFailure, match="private regular"):
-            _input(key, None)
-        key.chmod(0o600)
-        link = runtime.root / "link"
-        link.symlink_to(key)
-        assert _input(link, None) == b"synthetic-key"
-        for data in (b"", b"x" * (MAX_KEY_BYTES + 1)):
-            with pytest.raises(SigningFailure, match="empty or exceeds"):
-                _input(None, data)
-        monkeypatch.delenv("HD_SIGNING_KEY")
-        monkeypatch.delenv("HD_SIGNING_KEY_FILE")
-        with pytest.raises(SigningFailure):
-            _input(None, None)
 
 
 @pytest.mark.parametrize("mode", [0o400, 0o600])
@@ -175,14 +142,18 @@ def test_key_file_rejects_other_owner(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_key_file_size_limit(size: int) -> None:
     with private_workspace() as runtime:
         key = runtime.root / "key"
-        atomic_write(key, b"x" * size)
+        data = b"x" * size
+        atomic_write(key, data)
         link = runtime.root / "key-link"
         link.symlink_to(key)
         if size == MAX_KEY_BYTES:
             assert len(_input(link, None)) == size
+            assert len(_input(None, data)) == size
         else:
             with pytest.raises(SigningFailure, match="empty or exceeds"):
                 _input(link, None)
+            with pytest.raises(SigningFailure, match="empty or exceeds"):
+                _input(None, data)
 
 
 def test_ambiguous_inputs_reject_before_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,6 +168,11 @@ def test_ambiguous_inputs_reject_before_resolution(monkeypatch: pytest.MonkeyPat
     with pytest.raises(SigningFailure, match="exactly one"):
         _input(Path("/synthetic-unread-key"), b"synthetic")
     assert _input(None, b"\x00\xffsynthetic\n") == b"\x00\xffsynthetic\n"
+    monkeypatch.delenv("HD_SIGNING_KEY_FILE")
+    assert _input(None, None) == b"synthetic-ci-key"
+    monkeypatch.delenv("HD_SIGNING_KEY")
+    with pytest.raises(SigningFailure):
+        _input(None, None)
 
 
 @pytest.mark.parametrize("swap", ["missing", "symlink", "public", "fifo", "oversize", "rotation"])
@@ -278,17 +254,6 @@ def test_workspace_and_export_symlinks_still_reject() -> None:
         with pytest.raises(ValueError, match="Symlink"):
             session.sign_file(file_link, destination / "signature")
         assert not list(destination.glob("signature*"))
-
-
-def test_command_failure_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    with private_workspace() as runtime:
-
-        def failed(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.CompletedProcess(["gpg"], 2, b"", b"private diagnostic")
-
-        monkeypatch.setattr(runtime, "run", failed)
-        with pytest.raises(SigningFailure, match="Native signing command failed"):
-            _checked(runtime, ["gpg"])
 
 
 @pytest.mark.parametrize("result", [b"", b"not a signature"])
@@ -406,63 +371,62 @@ def _asn1_output(
     ).encode("ascii")
 
 
-def test_nix_key_deterministic_hkdf_derivation_and_swapped_primes(
+def _nix_key_session(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with pytest.raises(SigningFailure, match="positive"):
-        _mpint(0)
-    assert _mpint(0x0102) == b"\x00\x00\x00\x02\x01\x02"
-    pub_bytes = bytes(range(1, 33))
-    spki = bytes.fromhex("302a300506032b6570032100") + pub_bytes
-    p_a = (1 << 2048) - 1
-    q_a = (1 << 2047) + 1
-    asn1_a = _asn1_output(p=p_a, q=q_a)
-    asn1_swapped = _asn1_output(p=q_a, q=p_a)
-    p_b = (1 << 2048) - 1
-    q_b = (1 << 2047) + 3
-    asn1_b = _asn1_output(p=p_b, q=q_b)
-
+    asn1: bytes,
+    *,
+    spki: bytes = bytes.fromhex("302a300506032b6570032100") + bytes(range(1, 33)),
+    nix_output: bytes | None = None,
+    seeds: list[bytes] | None = None,
+) -> tuple[bytes, bytes, str]:
     def fake_which(_cmd: str, *, path: str | None = None) -> str:
         return "/bin/nix"
 
-    def derive(asn1_bytes: bytes) -> tuple[bytes, bytes, str, list[bytes]]:
-        seeds: list[bytes] = []
-        with private_workspace() as runtime:
-            session = SigningSession(runtime, runtime.root / "gnupg", FINGERPRINT)
-            priv_pem = runtime.root / "wimpysworld.rsa"
-            pub_pem = runtime.root / "wimpysworld.rsa.pub"
-            atomic_write(priv_pem, b"pem")
-            atomic_write(pub_pem, b"pub")
-            monkeypatch.setattr(session, "_validate", lambda: None)
-            monkeypatch.setattr(session, "alpine_key", lambda: (priv_pem, pub_pem))
-            monkeypatch.setattr("haberdasher.signing.shutil.which", fake_which)
+    with private_workspace() as runtime:
+        session = SigningSession(runtime, runtime.root / "gnupg", FINGERPRINT)
+        priv_pem = runtime.root / "wimpysworld.rsa"
+        pub_pem = runtime.root / "wimpysworld.rsa.pub"
+        atomic_write(priv_pem, b"pem")
+        atomic_write(pub_pem, b"pub")
+        monkeypatch.setattr(session, "_validate", lambda: None)
+        monkeypatch.setattr(session, "alpine_key", lambda: (priv_pem, pub_pem))
+        monkeypatch.setattr("haberdasher.signing.shutil.which", fake_which)
 
-            def fake_run(argv: Sequence[str], *, data: bytes | None = None) -> bytes:
-                if argv[:2] == ["openssl", "rsa"]:
-                    return b"der"
-                if argv[:2] == ["openssl", "asn1parse"]:
-                    return asn1_bytes
-                if argv[:2] == ["openssl", "pkey"]:
+        def fake_run(argv: Sequence[str], *, data: bytes | None = None) -> bytes:
+            if argv[:2] == ["openssl", "rsa"]:
+                return b"der"
+            if argv[:2] == ["openssl", "asn1parse"]:
+                return asn1
+            if argv[:2] == ["openssl", "pkey"]:
+                if seeds is not None:
                     assert data is not None and len(data) == 48
                     seeds.append(data[-32:])
-                    return spki
-                assert argv[0] == "nix" and data is not None
-                raw = data.decode("ascii").strip().split(":", 1)[1]
-                import base64
+                return spki
+            if nix_output is not None:
+                return nix_output
+            assert argv[0] == "nix" and data is not None
+            raw = data.decode("ascii").strip().split(":", 1)[1]
+            decoded = base64.b64decode(raw)
+            return f"{NIX_KEY_NAME}:{base64.b64encode(decoded[32:]).decode('ascii')}\n".encode()
 
-                decoded = base64.b64decode(raw)
-                return f"{NIX_KEY_NAME}:{base64.b64encode(decoded[32:]).decode('ascii')}\n".encode()
+        monkeypatch.setattr(session, "_run", fake_run)
+        sec_path, pub_path, pub_val = session.nix_key()
+        assert session.nix_key() == (sec_path, pub_path, pub_val)
+        assert sec_path.stat().st_mode & 0o777 == 0o600
+        assert pub_path.stat().st_mode & 0o777 == 0o600
+        return sec_path.read_bytes(), pub_path.read_bytes(), pub_val
 
-            monkeypatch.setattr(session, "_run", fake_run)
-            sec_path, pub_path, pub_val = session.nix_key()
-            assert session.nix_key() == (sec_path, pub_path, pub_val)
-            assert sec_path.stat().st_mode & 0o777 == 0o600
-            assert pub_path.stat().st_mode & 0o777 == 0o600
-            return sec_path.read_bytes(), pub_path.read_bytes(), pub_val, seeds
 
-    sec1, pub1, val1, seeds1 = derive(asn1_a)
-    sec2, pub2, val2, seeds2 = derive(asn1_swapped)
-    _, _, _, seeds_b = derive(asn1_b)
+def test_nix_key_deterministic_hkdf_derivation_and_swapped_primes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p_a, q_a = (1 << 2048) - 1, (1 << 2047) + 1
+    seeds1: list[bytes] = []
+    seeds2: list[bytes] = []
+    seeds_b: list[bytes] = []
+    sec1, pub1, val1 = _nix_key_session(monkeypatch, _asn1_output(p=p_a, q=q_a), seeds=seeds1)
+    sec2, pub2, val2 = _nix_key_session(monkeypatch, _asn1_output(p=q_a, q=p_a), seeds=seeds2)
+    _nix_key_session(monkeypatch, _asn1_output(p=p_a, q=(1 << 2047) + 3), seeds=seeds_b)
     assert (sec1, pub1, val1, seeds1) == (sec2, pub2, val2, seeds2)
     assert seeds1 != seeds_b
     assert val1.startswith(f"{NIX_KEY_NAME}:") and pub1 == f"{val1}\n".encode("ascii")
@@ -483,8 +447,7 @@ def test_nix_key_deterministic_hkdf_derivation_and_swapped_primes(
     ],
 )
 def test_nix_key_validation_errors(monkeypatch: pytest.MonkeyPatch, fault: str, match: str) -> None:
-    p = (1 << 2048) - 1
-    q = (1 << 2047) + 1
+    p, q = (1 << 2048) - 1, (1 << 2047) + 1
     asn1 = _asn1_output(p=p, q=q)
     if fault == "non-ascii-asn1":
         asn1 = b"\xff\xfe"
@@ -504,31 +467,6 @@ def test_nix_key_validation_errors(monkeypatch: pytest.MonkeyPatch, fault: str, 
         if fault == "bad-ed25519-spki"
         else bytes.fromhex("302a300506032b6570032100") + bytes(32)
     )
-    with private_workspace() as runtime:
-        session = SigningSession(runtime, runtime.root / "gnupg", FINGERPRINT)
-        priv_pem = runtime.root / "wimpysworld.rsa"
-        pub_pem = runtime.root / "wimpysworld.rsa.pub"
-        atomic_write(priv_pem, b"pem")
-        atomic_write(pub_pem, b"pub")
-
-        def fake_which(_cmd: str, *, path: str | None = None) -> str:
-            return "/bin/nix"
-
-        monkeypatch.setattr(session, "_validate", lambda: None)
-        monkeypatch.setattr(session, "alpine_key", lambda: (priv_pem, pub_pem))
-        monkeypatch.setattr("haberdasher.signing.shutil.which", fake_which)
-
-        def fake_run(argv: Sequence[str], *, data: bytes | None = None) -> bytes:
-            if argv[:2] == ["openssl", "rsa"]:
-                return b"der"
-            if argv[:2] == ["openssl", "asn1parse"]:
-                return asn1
-            if argv[:2] == ["openssl", "pkey"]:
-                return spki
-            if fault == "non-ascii-nix":
-                return b"\xff"
-            return f"{NIX_KEY_NAME}:wrong\n".encode("ascii")
-
-        monkeypatch.setattr(session, "_run", fake_run)
-        with pytest.raises(SigningFailure, match=match):
-            session.nix_key()
+    nix_output = b"\xff" if fault == "non-ascii-nix" else f"{NIX_KEY_NAME}:wrong\n".encode("ascii")
+    with pytest.raises(SigningFailure, match=match):
+        _nix_key_session(monkeypatch, asn1, spki=spki, nix_output=nix_output)

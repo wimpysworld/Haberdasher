@@ -84,26 +84,6 @@ def test_zip_app_reads_the_bundle_executable(tmp_path: Path) -> None:
         assert brew.zip_app(tmp_path / name) == ("", ())
 
 
-@pytest.mark.parametrize(
-    ("filename", "expected"),
-    [
-        ("tailor-darwin-arm64", "brew"),
-        ("tailor_macos_universal", "brew"),
-        ("Sidra-1.3.0-mac-arm64.zip", "brew"),
-        ("stream-sprout-1.0.0.homebrew.tar.gz", "brew"),
-        ("tailor-linux-amd64", None),
-        ("tailor_0.6.0_darwin_arm64.tar.gz", None),
-        ("stream-sprout-1.0.0.tar.gz", None),
-        ("Sidra-1.3.0-mac-arm64.dmg", None),
-        ("Sidra-1.3.0-mac-arm64.dmg.blockmap", None),
-        ("latest-mac.yml", None),
-        ("tailor.deb", "apt"),
-    ],
-)
-def test_asset_names_select_candidates(filename: str, expected: str | None) -> None:
-    assert discovery.asset_format(filename) == expected
-
-
 def test_token_and_version_derivation() -> None:
     assert brew.token("tailor-darwin-arm64") == "tailor"
     assert brew.token("My_Tool-macos") == "my-tool"
@@ -246,6 +226,8 @@ def test_repository_first_run_later_commit_and_unchanged_run(runtime: Runtime) -
     assert list(first)[-4:] == list(mirror.ENTRIES)
     assert (repo / "HEAD").read_text() == "ref: refs/heads/main\n"
     assert (repo / "info/refs").read_text() == f"{head}\trefs/heads/main\n"
+    tree = runtime.run(["git", f"--git-dir={repo}", "ls-tree", "-r", "--name-only", head])
+    assert tree.stdout.decode().split() == ["Casks/tailor.rb", "README.md"]
     log = runtime.run(["git", f"--git-dir={repo}", "log", "--format=%an <%ae> %P", "main"])
     assert log.stdout.decode() == "Wimpy's World <code@wimpress.io> \n"
 

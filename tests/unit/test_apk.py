@@ -387,18 +387,6 @@ def _verify_synthetic(path: Path, key: Path, runtime: Runtime) -> dict[tuple[str
     return apk._records(_read(path)["APKINDEX"].decode())
 
 
-@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
-def test_inspect_version_without_release(tmp_path: Path, arch: str) -> None:
-    runtime = NativeApk(tmp_path / "runtime")
-    asset = runtime.asset("tailor", "0.6.0", arch)
-    inspected = apk.inspect(asset, policy=APK_POLICY, runtime=runtime, out=tmp_path / "out")
-    assert inspected.identity == NativeIdentity("apk", "tailor", arch, "0.6.0")
-    assert apk._filename(inspected.identity) == f"{arch}/tailor-0.6.0.apk"
-    assert inspected.upstream_signature == "unsigned"
-    assert ("apk", "version", "--check", "0.6.0") in runtime.calls
-    assert apk._fields(apk._string(inspected.metadata.get("stanza")))["V"] == "0.6.0"
-
-
 @pytest.mark.parametrize("arch,architectures", [("aarch64", ("x86_64",)), ("x86_64", ("aarch64",))])
 def test_inspect_rejects_unconfigured_architecture(
     tmp_path: Path, arch: str, architectures: tuple[str, ...]
@@ -433,6 +421,7 @@ def test_mixed_architecture_publication(tmp_path: Path) -> None:
         history.append(
             admit(inspected, history, compare=apk.compare, policy=APK_POLICY, runtime=runtime)
         )
+    assert ("apk", "version", "--check", "0.6.0") in runtime.calls
     with (
         patch.object(signer, "alpine_key", return_value=(private, public)),
         patch.object(apk, "_verify_index", side_effect=_verify_synthetic),
