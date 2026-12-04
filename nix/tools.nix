@@ -11,7 +11,6 @@ with pkgs;
   xz
   zstd
   libarchive
-  jq
   curl
   openssl
   gnupg

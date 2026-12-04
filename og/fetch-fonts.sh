@@ -12,7 +12,6 @@ for p in \
   "@fontsource/red-hat-text@5.3.0/files/red-hat-text-latin-500-normal.woff2" \
   "@fontsource/red-hat-mono@5.3.0/files/red-hat-mono-latin-400-normal.woff2" \
   "@fontsource/dejavu-sans@5.3.0/files/dejavu-sans-latin-700-normal.woff2" \
-  "@fontsource/dejavu-sans@5.3.0/files/dejavu-sans-latin-400-normal.woff2" \
   "@fontsource/dejavu-mono@5.3.0/files/dejavu-mono-latin-400-normal.woff2" \
   "@fontsource/arimo@5.3.0/files/arimo-latin-400-normal.woff2" \
   "@fontsource/arimo@5.3.0/files/arimo-latin-700-normal.woff2" \

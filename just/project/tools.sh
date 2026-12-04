@@ -10,7 +10,7 @@ export PATH="$HABERDASHER_TOOL_PATH"
 tools=(
     bash env cat cp mv rm mkdir mktemp chmod sha256sum sort timeout id
     find xargs grep sed tar gzip xz zstd bsdtar
-    jq curl openssl gpg gpgv gpgsm gpgconf cosign shellcheck shfmt nixfmt rclone
+    curl openssl gpg gpgv gpgsm gpgconf cosign shellcheck shfmt nixfmt rclone
     gh just actionlint python3 tailor-python uv ruff basedpyright aws miniserve git
 )
 case "${HABERDASHER_TOOL_SYSTEM:-}" in
@@ -18,7 +18,7 @@ case "${HABERDASHER_TOOL_SYSTEM:-}" in
         tools+=(
             apt-ftparchive apt-get apt-config dpkg dpkg-deb dpkg-query createrepo_c modifyrepo_c
             rpm rpmsign rpmbuild rpmkeys dnf5 fakechroot fakeroot
-            apk abuild abuild-sign abuild-tar abuild-gzsplit getopt pacman makepkg repo-add repo-remove vercmp
+            apk abuild-sign abuild-tar getopt pacman makepkg repo-add vercmp
             flatpak ostree update-mime-database appstreamcli ruby nix
         )
         ;;

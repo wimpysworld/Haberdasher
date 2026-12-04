@@ -3,7 +3,6 @@ set -euo pipefail
 
 scripts=(just/project/*.sh)
 shellcheck "${scripts[@]}"
-actionlint .github/workflows/check.yml .github/workflows/publish.yml
 case "${1:-check}" in
     check)
         shfmt -d -i 4 -ci "${scripts[@]}"

@@ -9,7 +9,7 @@ printf '#!/bin/sh\nexit 99\n' >"$fixture/tool"
 chmod +x "$fixture/tool"
 for tool in bash env cat cp mv rm mkdir mktemp chmod sha256sum sort timeout id \
     find xargs grep sed tar gzip xz zstd bsdtar \
-    jq curl openssl gpg gpgv gpgsm gpgconf cosign shellcheck shfmt nixfmt rclone gh just actionlint \
+    curl openssl gpg gpgv gpgsm gpgconf cosign shellcheck shfmt nixfmt rclone gh just actionlint \
     python3 tailor-python uv ruff basedpyright aws miniserve git; do
     ln -s "$fixture/tool" "$fixture/bin/$tool"
 done
@@ -33,7 +33,7 @@ printf 'PASS: both Linux systems require repository tools.\n'
 
 for tool in apt-ftparchive apt-get apt-config dpkg dpkg-deb dpkg-query createrepo_c modifyrepo_c \
     rpm rpmsign rpmbuild rpmkeys dnf5 fakechroot fakeroot \
-    apk abuild abuild-sign abuild-tar abuild-gzsplit getopt pacman makepkg repo-add repo-remove vercmp flatpak ostree update-mime-database appstreamcli ruby nix; do
+    apk abuild-sign abuild-tar getopt pacman makepkg repo-add vercmp flatpak ostree update-mime-database appstreamcli ruby nix; do
     ln -s "$fixture/tool" "$fixture/bin/$tool"
 done
 for system in x86_64-linux aarch64-linux; do
