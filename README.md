@@ -42,14 +42,14 @@ Each bucket holds a public `haberdasher.json` inventory of the packages in it. A
 
 | Format | Domain | Bucket |
 | --- | --- | --- |
-| APT `.deb` | `apt.wimpys.world` | `haberdasher-apt` |
-| RPM `.rpm` | `rpm.wimpys.world` | `haberdasher-rpm` |
-| Arch `.pkg.tar.zst` | `pkg.wimpys.world` | `haberdasher-pkg` |
-| Alpine `.apk` | `apk.wimpys.world` | `haberdasher-apk` |
-| Flatpak `.flatpak` | `flatpak.wimpys.world` | `haberdasher-flatpak` |
-| Homebrew | `brew.wimpys.world` | `haberdasher-brew` |
-| Scoop | `scoop.wimpys.world` | `haberdasher-scoop` |
-| Nix | `nix.wimpys.world` | `haberdasher-nix` |
+| APT `.deb` | [apt.wimpys.world](https://apt.wimpys.world) | `haberdasher-apt` |
+| RPM `.rpm` | [rpm.wimpys.world](https://rpm.wimpys.world) | `haberdasher-rpm` |
+| Arch `.pkg.tar.zst` | [pkg.wimpys.world](https://pkg.wimpys.world) | `haberdasher-pkg` |
+| Alpine `.apk` | [apk.wimpys.world](https://apk.wimpys.world) | `haberdasher-apk` |
+| Flatpak `.flatpak` | [flatpak.wimpys.world](https://flatpak.wimpys.world) | `haberdasher-flatpak` |
+| Homebrew | [brew.wimpys.world](https://brew.wimpys.world) | `haberdasher-brew` |
+| Scoop | [scoop.wimpys.world](https://scoop.wimpys.world) | `haberdasher-scoop` |
+| Nix | [nix.wimpys.world](https://nix.wimpys.world) | `haberdasher-nix` |
 
 The Homebrew tap and the Scoop bucket are not signed. They rely on HTTPS and on the `sha256` in each formula or cask, or the `hash` in each manifest. Nix signs binary cache `.narinfo` metadata with a deterministic `nix.wimpys.world-1` Ed25519 key derived from the Haberdasher RSA4096 primary key.
 

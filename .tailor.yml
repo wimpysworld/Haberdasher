@@ -13,6 +13,7 @@ mcp:
 
 repository:
   description: "Purveyor of fine Linux packages from GitHub Releases 🎩"
+  homepage: https://apt.wimpys.world
   has_wiki: false
   has_discussions: false
   has_projects: false
