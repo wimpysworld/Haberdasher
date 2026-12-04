@@ -37,6 +37,32 @@ ARCHITECTURES = ("x86_64", "aarch64")
 SUFFIXES = (".pkg.tar.zst", ".pkg.tar.xz")
 REPOSITORY = "wimpysworld"
 MAX_METADATA = 16 * 1024 * 1024
+_PKGINFO_KEYS = frozenset(
+    {
+        "pkgname",
+        "pkgbase",
+        "pkgver",
+        "pkgdesc",
+        "url",
+        "builddate",
+        "packager",
+        "size",
+        "arch",
+        "license",
+        "replaces",
+        "group",
+        "conflict",
+        "provides",
+        "backup",
+        "depend",
+        "optdepend",
+        "makedepend",
+        "checkdepend",
+        "xdata",
+        "makepkgopt",
+    }
+)
+_PKGINFO_LINE = re.compile(r"([a-z][a-z0-9_]*) = ?([^\r\n]*)")
 
 
 class ArchFailure(ValueError):
@@ -183,6 +209,35 @@ def _string(value: JSONValue) -> str:
     return value
 
 
+def _validate_pkginfo(runtime: Runtime, package: Path, identity: NativeIdentity) -> None:
+    """Validate .PKGINFO keys before repo-add parses them with Bash `declare`."""
+    members = _run(runtime, ["bsdtar", "-tf", str(package)]).splitlines()
+    if [member for member in members if member in {b".PKGINFO", b"./.PKGINFO"}] != [b".PKGINFO"]:
+        raise ArchFailure("Arch package must contain exactly one .PKGINFO member")
+    raw = _run(runtime, ["bsdtar", "-xOqf", str(package), ".PKGINFO"])
+    if not raw or len(raw) > MAX_METADATA or b"\0" in raw or b"\r" in raw:
+        raise ArchFailure("Invalid Arch .PKGINFO metadata")
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeError as error:
+        raise ArchFailure("Arch .PKGINFO is not valid UTF-8") from error
+    scalars: dict[str, list[str]] = {"pkgname": [], "pkgver": [], "arch": []}
+    for line in content.splitlines():
+        if line.startswith("#"):
+            continue
+        match = _PKGINFO_LINE.fullmatch(line)
+        if match is None or match[1] not in _PKGINFO_KEYS:
+            raise ArchFailure("Unsafe Arch .PKGINFO entry")
+        if match[1] in scalars:
+            scalars[match[1]].append(match[2])
+    if (
+        scalars["pkgname"] != [identity.name]
+        or scalars["pkgver"] != [identity.version]
+        or scalars["arch"] != [identity.architecture]
+    ):
+        raise ArchFailure("Arch .PKGINFO identity disagrees with pacman metadata")
+
+
 def inspect(
     asset: VerifiedAsset, *, policy: FormatPolicy, runtime: Runtime, out: Path
 ) -> InspectedAsset:
@@ -213,6 +268,7 @@ def inspect(
     identity = NativeIdentity("arch", identity_fields[0], architectures[0], identity_fields[1])
     package = safe_path(out, _filename(identity, _suffix(asset.source.filename)))
     shutil.copyfile(asset.local_path, package)
+    _validate_pkginfo(runtime, package, identity)
     _run(runtime, ["repo-add", str(out / f"{REPOSITORY}.db.tar.gz"), str(package)], cwd=out)
     records = _archives(out)
     if set(records) != {identity.name}:
@@ -561,11 +617,13 @@ def prepare(
     for architecture in changed:
         directory = out / architecture
         active_new = [
-            directory / _name(item.inspected)
+            (directory / _name(item.inspected), item.inspected.identity)
             for item in additions
             if active[architecture].get(item.inspected.identity.name) == item
         ]
         if active_new:
+            for path, identity in active_new:
+                _validate_pkginfo(runtime, path, identity)
             _run(
                 runtime,
                 [
@@ -577,7 +635,7 @@ def prepare(
                     "--key",
                     signer.fingerprint + "!",
                     str(directory / f"{REPOSITORY}.db.tar.gz"),
-                    *(str(path) for path in active_new),
+                    *(str(path) for path, _ in active_new),
                 ],
                 cwd=directory,
             )
