@@ -602,7 +602,6 @@ def test_recorded_pipeline_and_full_rerun(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with private_workspace() as fixtures, disposable_key() as key, ExitStack() as stack:
-        now = datetime.now(UTC).replace(microsecond=0)
         assets = assets_for(name, fixtures)
         recorded = RecordedGitHub(assets)
         local_root = fixtures.root / "store"
@@ -643,7 +642,13 @@ def test_recorded_pipeline_and_full_rerun(
                 )
             with private_workspace() as runtime:
                 recorded.bind(runtime)
-                return publish.reconcile(config, policy, store=store, runtime=runtime, now=now)
+                return publish.reconcile(
+                    config,
+                    policy,
+                    store=store,
+                    runtime=runtime,
+                    now=datetime.now(UTC).replace(microsecond=0),
+                )
 
         def serve_generation(number: int) -> None:
             public = fixtures.root / "http" / name
