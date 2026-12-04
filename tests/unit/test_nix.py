@@ -34,14 +34,23 @@ def fake(runtime: Runtime, handler: Handler) -> list[list[str]]:
     """Answer each nix command from the handler, and record it."""
     calls: list[list[str]] = []
     real = runtime.run
+    prefix = nix._command()  # pyright: ignore[reportPrivateUsage]
+    assert "--option" in prefix
+    assert prefix[prefix.index("accept-flake-config") + 1] == "false"
+    assert prefix[prefix.index("require-sigs") + 1] == "true"
 
     def run(argv: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         if argv[0] != "nix":
             return real(argv, **kwargs)  # type: ignore[arg-type]
-        calls.append(list(argv[3:]))
+        assert list(argv[: len(prefix)]) == prefix
+        subcommand = list(argv[len(prefix) :])
+        if subcommand[:1] == ["eval"] and "--apply" in subcommand:
+            assert subcommand[1:4] == ["--option", "allow-import-from-derivation", "false"]
+            subcommand = ["eval", *subcommand[4:]]
+        calls.append(subcommand)
         if "builtins.currentSystem" in argv:
             return done(argv, b"x86_64-linux")
-        result = handler(argv[3:])
+        result = handler(subcommand)
         if result is None:
             raise AssertionError(f"Unexpected nix command: {argv}")
         return result
@@ -308,13 +317,13 @@ def test_a_moved_latest_tag_replaces_the_package_of_the_same_release(tmp_path: P
             assert (found.flake, found.path) == (moved[0].flake, path)
         calls = fake(runtime, lambda argv: None)
         state = retained(old)
+        built = nix.build([found], state, runtime=runtime, report=lines.append)
         prepared = nix.prepare(
-            [found],
+            built,
             state,
             runtime=runtime,
             signer=cast(SigningSession, Signer(runtime.root)),
             out=runtime.root / "out",
-            report=lines.append,
         )
     assert calls == [] and lines == [] and not prepared.outputs
     assert prepared.retained.metadata["packages"] == [found.record()]
@@ -388,14 +397,19 @@ def test_prepare_skips_failed_builds_and_uploads_only_own_store_paths(tmp_path: 
         signer = Signer(runtime.root)
         empty = RetainedFormat("nix", (), (), {}, ())
         broken = replace(package(), attribute="broken", path=OTHER)
-        prepared = nix.prepare(
+        built = nix.build(
             [broken, package()],
+            empty,
+            runtime=runtime,
+            report=lines.append,
+            skipped=skipped,
+        )
+        prepared = nix.prepare(
+            built,
             empty,
             runtime=runtime,
             signer=cast(SigningSession, signer),
             out=runtime.root / "out",
-            report=lines.append,
-            skipped=skipped,
         )
         nix.validate_prepared(prepared)
     assert skipped == ["wimpysworld/tool v1.0.0 broken"]
@@ -441,14 +455,19 @@ def test_prepare_reports_bounded_build_failure_diagnostics(tmp_path: Path) -> No
     with private_workspace(tmp_path) as runtime:
         fake(runtime, handler)
         signer = Signer(runtime.root)
-        result = nix.prepare(
+        built = nix.build(
             items,
+            empty,
+            runtime=runtime,
+            report=lines.append,
+            skipped=skipped,
+        )
+        result = nix.prepare(
+            built,
             empty,
             runtime=runtime,
             signer=cast(SigningSession, signer),
             out=runtime.root / "out",
-            report=lines.append,
-            skipped=skipped,
         )
     assert result.retained is empty and not result.outputs
     assert skipped == [f"wimpysworld/tool v1.0.0 {attr}" for attr in responses]

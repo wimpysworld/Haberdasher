@@ -352,6 +352,30 @@ def test_reject_invalid_fingerprint_before_import() -> None:
             pass
 
 
+def test_signing_session_isolates_workspace_from_tmpdir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def gpg(_session: SigningSession, *args: str, data: bytes | None = None) -> bytes:
+        if "--list-keys" in args or "--list-secret-keys" in args:
+            return listing(secret="--list-secret-keys" in args)
+        return b""
+
+    def cleanup_gnupg(
+        _self: Runtime, _home: Path, *, timeout: float = 120
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess([], 0, b"", b"")
+
+    with private_workspace() as runtime:
+        monkeypatch.setattr(SigningSession, "_gpg", gpg)
+        monkeypatch.setattr(Runtime, "cleanup_gnupg", cleanup_gnupg)
+        tmpdir = Path(runtime.environment["TMPDIR"]).resolve()
+        with signing_session(
+            runtime, expected_fingerprint=FINGERPRINT, key_data=b"synthetic"
+        ) as signer:
+            home = signer.gnupghome.resolve()
+            assert tmpdir not in home.parents and home != tmpdir
+
+
 def _asn1_output(
     *,
     version: int = 0,

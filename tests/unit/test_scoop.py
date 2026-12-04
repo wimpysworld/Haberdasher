@@ -110,6 +110,34 @@ def test_zip_exe_picks_the_exe_named_after_the_app(tmp_path: Path) -> None:
     assert scoop.zip_exe(path, "Sidra") == ("", "", False)
 
 
+@pytest.mark.parametrize(
+    "members",
+    [
+        ((r"..\Startup\tool.exe", pe(subsystem=GUI)),),
+        (("../tool.exe", pe()),),
+        (("/tool.exe", pe()),),
+        (("C:/tool.exe", pe()),),
+        (("tool.exe", pe()), ("../escape.txt", b"x")),
+        (("..exe", pe()),),
+    ],
+    ids=["backslash-traversal", "parent-traversal", "absolute", "drive-colon", "sibling", "dot"],
+)
+def test_zip_exe_rejects_unsafe_member_paths_and_symlinks(
+    tmp_path: Path, members: tuple[tuple[str, bytes], ...]
+) -> None:
+    path = tmp_path / "unsafe.zip"
+    path.write_bytes(exe_zip(*members))
+    assert scoop.zip_exe(path, "tool") == ("", "", False)
+
+    symlink_zip = io.BytesIO()
+    with zipfile.ZipFile(symlink_zip, "w") as archive:
+        info = zipfile.ZipInfo("tool.exe")
+        info.external_attr = 0o120777 << 16
+        archive.writestr(info, pe())
+    path.write_bytes(symlink_zip.getvalue())
+    assert scoop.zip_exe(path, "tool") == ("", "", False)
+
+
 @pytest.mark.parametrize(("subsystem", "expected"), [(GUI, True), (CONSOLE, False), (None, False)])
 def test_pe_gui_comes_from_the_subsystem_field(subsystem: int | None, expected: bool) -> None:
     assert scoop.pe_gui(pe(subsystem=subsystem)) is expected
