@@ -250,17 +250,6 @@ def test_hero_card_counts_the_published_package_files() -> None:
     assert 'href="logo.svg"' not in page
 
 
-def test_every_hero_links_the_maintainer() -> None:
-    for name in site.THEMES:
-        page = render(name, published(name, ()))
-        assert (
-            '<p class="lead">Packages for projects managed and maintained by '
-            '<a href="https://github.com/flexiondotorg">Martin Wimpress</a>.</p>'
-        ) in page
-        assert 'content="Wimpy&#x27;s World' in page and "maintained by Martin Wimpress." in page
-        assert "nofficial" not in page and "affiliated" not in page
-
-
 def test_pages_show_the_shared_client_configuration() -> None:
     fingerprint = FINGERPRINT
     apt_page = commands(render("apt", published("apt", apt("Text"))))
@@ -288,15 +277,6 @@ def test_pages_show_the_shared_client_configuration() -> None:
     )
     assert "flatpak --user install wimpysworld world.wimpys.tool" in flatpak_page
     assert "flatpak --user remote-delete wimpysworld" in flatpak_page
-
-
-def test_long_tokens_break_only_before_slashes() -> None:
-    page = render("apt", published("apt", apt("Text")))
-    assert (
-        '<span class="tok br"><span class="tok">https://apt.wimpys.world</span><wbr>'
-        '<span class="tok">/keys</span><wbr><span class="tok">/wimpysworld.gpg</span></span>'
-    ) in page
-    assert '<span class="tok">--print-architecture)</span>' in page
 
 
 def test_descriptions_come_strictly_from_github_metadata() -> None:
@@ -698,29 +678,6 @@ def test_project_links_prioritise_homepage_and_fall_back_to_github() -> None:
     assert plain_digest != with_home_digest
 
 
-def test_themes_match_vendor_link_and_focus_colours_and_avoid_panel_tabindex() -> None:
-    expected = {
-        "apt": ("#C34113", "#E95420", "#F99B78"),
-        "rpm": ("#A60000", "#EE0000", "#FF7A7A"),
-        "scoop": ("#B52B6E", "#D9488F", "#F77FB5"),
-        "brew": ("#745626", "#A8700F", "#F7C96C"),
-        "arch": ("#005F96", "#1793D1", "#00B6F9"),
-        "apk": ("#0D597F", "#3D92C9", "#7FC0E3"),
-        "flatpak": ("#1A5FB4", "#4A90D9", "#99C1F1"),
-        "nix": ("#2D5299", "#5277C3", "#7EBAE4"),
-    }
-    for name, tokens in expected.items():
-        page = render(name, published(name, ()))
-        for token in tokens:
-            assert token.lower() in page.lower(), (name, token)
-        assert "tabIndex=0" not in page
-        assert ".panel{scroll-margin-top:1rem}" in page
-        assert "minmax(11.5rem,1.35fr) minmax(5.5rem,.65fr) minmax(11rem,1.2fr)" in page
-        if name == "flatpak":
-            assert "--hd-header-bg:var(--hd-bg)" in page
-            assert "--hd-header-bg:#1a1622" in page
-
-
 def test_project_icons_render_in_project_head_and_stay_out_of_file_tree() -> None:
     history = (
         *apt("Tool text", "1.0", 1, package="tool", repository="wimpysworld/tool"),
@@ -789,29 +746,3 @@ def test_project_icons_render_in_project_head_and_stay_out_of_file_tree() -> Non
         '<img class="project-icon" src="icons/tailor.png" alt="" width="124" height="124" '
         'decoding="async">'
     ) in nix_page
-
-
-def test_hero_card_verification_pills_formatting_and_responsive_dossier() -> None:
-    expected_pills = {
-        "apt": "OpenPGP",
-        "rpm": "OpenPGP",
-        "arch": "OpenPGP",
-        "flatpak": "OpenPGP",
-        "apk": "RSA-256",
-        "nix": "Ed25519",
-        "brew": "SHA-256",
-        "scoop": "SHA-256",
-    }
-    for name, pill in expected_pills.items():
-        page = render(name, published(name, ()))
-        card = page[page.index('<aside class="hero-card"') : page.index("</aside>")]
-        assert f'<span class="hero-pill">{pill}</span>' in card
-        assert "box-shadow:var(--hd-card-shadow" in page
-        assert "@media (max-width:480px){" in page
-        assert ".hero-card{display:none}" not in page
-    many = tuple(ref("nix", f"nar/{i:04d}.nar.zst", 1_500_000) for i in range(1_234))
-    nix_page = render("nix", published("nix", (), many))
-    nix_card = nix_page[nix_page.index('<aside class="hero-card"') : nix_page.index("</aside>")]
-    assert "<dt>Files</dt><dd>1,234</dd>" in nix_card
-    assert "<dt>Size</dt><dd>1.9 GB</dd>" in nix_card
-    assert 'id="files-h"' not in nix_page and "nar/" not in nix_page

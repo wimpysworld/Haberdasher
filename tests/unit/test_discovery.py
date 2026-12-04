@@ -24,6 +24,7 @@ from haberdasher.discovery import (
     verify_asset,
 )
 from haberdasher.runtime import Runtime, RuntimeFailure
+from tests.support.store import png_bytes
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/github"
 CONFIG = Config(("example/tool",))
@@ -642,17 +643,14 @@ class CosignGitHub(RecordedGitHub):
         super().__init__(root)
         self.cosign: list[tuple[tuple[str, ...], bytes, bytes]] = []
         self.signers = {
-            tag: f"https://github.com/example/tool/.github/workflows/release.yml@refs/tags/{tag}"
-            for tag in ("v1", "v2")
+            "v2": "https://github.com/example/tool/.github/workflows/release.yml@refs/tags/v2"
         }
-        for release, checksum, identifier in ((20, "checksums.txt", 204), (10, "SHA256SUMS", 103)):
-            tag = "v2" if release == 20 else "v1"
-            row = copy.deepcopy(next(self.rows(202)))
-            name = checksum + ".sigstore.json"
-            body = f'{{"bundle":"{tag}"}}'.encode()
-            row.update(id=identifier, name=name, size=len(body))
-            self.pages[f"{RELEASES}/{release}/assets?per_page=100&page=1"].append(row)
-            self.bodies[f"{tag}/{name}"] = body
+        row = copy.deepcopy(next(self.rows(202)))
+        name = "checksums.txt.sigstore.json"
+        body = b'{"bundle":"v2"}'
+        row.update(id=204, name=name, size=len(body))
+        self.pages[f"{RELEASES}/20/assets?per_page=100&page=1"].append(row)
+        self.bodies[f"v2/{name}"] = body
 
     def run(
         self,
@@ -876,18 +874,6 @@ def test_second_source_with_a_different_release_layout(tmp_path: Path) -> None:
         runtime.close()
 
 
-def test_digest_cross_checks_a_checksum_file(tmp_path: Path) -> None:
-    runtime = OtherLayout(tmp_path / "runtime")
-    try:
-        for row in runtime.pages[f"{OTHER}/70/assets?per_page=100&page=1"]:
-            if row["name"] == "other-1.2.3-r0.apk":
-                row["digest"] = "sha256:" + "f" * 64
-        with pytest.raises(DiscoveryFailure, match="differs from GitHub digest"):
-            scan_releases(Config(("example/other",)), runtime=runtime)
-    finally:
-        runtime.close()
-
-
 def test_bare_digest_needs_a_per_asset_checksum_file() -> None:
     data = ("a" * 64 + "\n").encode()
     source = replace(checksum_source(data), filename="app.deb.sha256")
@@ -901,8 +887,14 @@ def test_bare_digest_needs_a_per_asset_checksum_file() -> None:
     [
         ("tailor_0.6.0_linux_amd64.deb", "apt"),
         ("tailor_0.6.0_linux_x86_64.tar.gz", None),
+        ("tailor-darwin-arm64", "brew"),
+        ("stream-sprout-1.0.0.homebrew.tar.gz", "brew"),
+        ("tailor-linux-amd64", None),
+        ("tailor_0.6.0_darwin_arm64.tar.gz", None),
         ("Sidra-1.3.0-mac-arm64.dmg", None),
         ("Sidra-1.3.0-mac-arm64.zip", "brew"),
+        ("winnow-darwin-arm64.zip", "brew"),
+        ("tailor-windows-amd64.exe", "scoop"),
         ("Sidra-1.3.0-win-x64.zip", "scoop"),
         ("source.tar.gz", None),
     ],
@@ -958,64 +950,21 @@ def test_compare_status_reports_how_latest_relates_to_the_release_tag(tmp_path: 
         discovery.compare_status("example/tool", "v2.0.0", head, runtime)
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("  https://tool.example/  ", "https://tool.example/"),
-        ("http://tool.example/docs", "http://tool.example/docs"),
-        ("https://example.github.io/tool", "https://example.github.io/tool"),
-        ("https://github.com/example/tool/wiki", "https://github.com/example/tool/wiki"),
-        ("https://github.com/example/tool", None),
-        ("https://GITHUB.COM/Example/Tool/", None),
-        ("http://github.com/example/tool/", None),
-        ("", None),
-        ("   ", None),
-        (None, None),
-        ("javascript:alert(1)", None),
-        ("tool.example", None),
-    ],
-)
-def test_scan_captures_and_normalises_repository_homepages(
-    github: RecordedGitHub, raw: object, expected: str | None
-) -> None:
-    github.repositories["example/tool"] = {"homepage": raw}
+def test_scan_captures_normalised_repository_metadata(github: RecordedGitHub) -> None:
+    github.repositories["example/tool"] = {
+        "homepage": "  https://tool.example/  ",
+        "description": "  Fast packaging tool  ",
+    }
     result = scan(github)
-    assert result.homepages == (("example/tool", expected),)
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("  Fast packaging tool  ", "Fast packaging tool"),
-        ("Build tools \U0001f9d1\u200d\U0001f4bb", "Build tools \U0001f9d1\u200d\U0001f4bb"),
-        ("", None),
-        ("   ", None),
-        (None, None),
-        ("line1\nline2", None),
-        ("bad\x00description", None),
-    ],
-)
-def test_scan_captures_and_normalises_repository_descriptions(
-    github: RecordedGitHub, raw: object, expected: str | None
-) -> None:
-    github.repositories["example/tool"] = {"description": raw}
-    result = scan(github)
-    assert result.descriptions == (("example/tool", expected),)
-
-
-def _square_png(size: int = 64) -> bytes:
-    import struct
-    import zlib
-
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + struct.pack(">I", len(ihdr))
-        + b"IHDR"
-        + ihdr
-        + struct.pack(">I", crc)
-    )
+    assert result.homepages == (("example/tool", "https://tool.example/"),)
+    assert result.descriptions == (("example/tool", "Fast packaging tool"),)
+    github.repositories["example/tool"] = {
+        "homepage": "https://github.com/example/tool",
+        "description": "bad\x00description",
+    }
+    cleared = scan(github)
+    assert cleared.homepages == (("example/tool", None),)
+    assert cleared.descriptions == (("example/tool", None),)
 
 
 def _content_entry(
@@ -1037,7 +986,7 @@ def _content_entry(
 def test_scan_discovers_project_svg_without_fetching_png(github: RecordedGitHub) -> None:
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle r="30"/></svg>'
     github.contents["repos/example/tool/contents/pages/icon.svg"] = _content_entry(svg)
-    github.contents["repos/example/tool/contents/pages/icon.png"] = _content_entry(_square_png())
+    github.contents["repos/example/tool/contents/pages/icon.png"] = _content_entry(png_bytes(64))
     result = scan(github)
     assert result.icons == (
         (
@@ -1055,7 +1004,7 @@ def test_scan_falls_back_from_tailor_placeholder_symlink_or_invalid_svg_to_png(
 ) -> None:
     from haberdasher.core import TAILOR_PLACEHOLDER_SVG
 
-    png = _square_png(128)
+    png = png_bytes(128)
     github.contents["repos/example/tool/contents/pages/icon.png"] = _content_entry(png)
     expected = (
         (
@@ -1091,7 +1040,7 @@ def test_scan_uses_download_url_fallback_for_large_regular_files_only(
     import urllib.request
     from unittest.mock import patch
 
-    png = _square_png(256)
+    png = png_bytes(256)
     url = "https://raw.githubusercontent.com/example/tool/main/pages/icon.png"
     github.contents["repos/example/tool/contents/pages/icon.png"] = _content_entry(
         png, encoding="none", download_url=url

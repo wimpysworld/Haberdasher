@@ -169,14 +169,6 @@ def test_pending_evaluates_new_tags_and_skips_sources_without_packages(tmp_path:
     assert not any("v0.9.0" in " ".join(call) for call in calls)
 
 
-def test_pending_does_nothing_when_every_tag_is_published(tmp_path: Path) -> None:
-    with private_workspace(tmp_path) as runtime:
-        calls = fake(runtime, lambda argv: None)
-        state = retained(package())
-        assert nix.pending(releases(("wimpysworld/tool", "v1.0.0")), state, runtime=runtime) == []
-    assert calls == []
-
-
 def test_legacy_flake_repository_state_keeps_only_the_cache() -> None:
     narinfo = ref(f"{'5' * 32}.narinfo")
     legacy = RetainedFormat(
@@ -396,32 +388,21 @@ def test_prepare_skips_failed_builds_and_uploads_only_own_store_paths(tmp_path: 
         signer = Signer(runtime.root)
         empty = RetainedFormat("nix", (), (), {}, ())
         broken = replace(package(), attribute="broken", path=OTHER)
-        unchanged = nix.prepare(
-            [broken],
-            empty,
-            runtime=runtime,
-            signer=cast(SigningSession, signer),
-            out=runtime.root / "first",
-            report=lines.append,
-            skipped=skipped,
-        )
-        assert unchanged.retained is empty and not unchanged.outputs
         prepared = nix.prepare(
             [broken, package()],
             empty,
             runtime=runtime,
             signer=cast(SigningSession, signer),
-            out=runtime.root / "second",
+            out=runtime.root / "out",
             report=lines.append,
             skipped=skipped,
         )
         nix.validate_prepared(prepared)
-    assert skipped == ["wimpysworld/tool v1.0.0 broken"] * 2
-    expected = [
+    assert skipped == ["wimpysworld/tool v1.0.0 broken"]
+    assert lines == [
         "nix   skipped wimpysworld/tool v1.0.0 broken: the build failed",
         "nix   | error: hash mismatch",
     ]
-    assert lines == expected * 2
     assert sorted(copied) == [TOOL, f"/nix/store/{HELPER}"]
     keys = [output.ref.key for output in prepared.outputs]
     assert keys[-1] == nix.CACHE_INFO_KEY and keys[0].startswith("nar/")

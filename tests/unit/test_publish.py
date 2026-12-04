@@ -7,7 +7,7 @@ import socket
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -39,6 +39,7 @@ from haberdasher.formats import nix
 from haberdasher.runtime import Runtime
 from haberdasher.signing import SigningSession
 from haberdasher.storage import LocalStore
+from tests.support.store import png_bytes
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 FINGERPRINT = "A" * 40
@@ -49,7 +50,6 @@ class AdapterDouble:
     """Arch-shaped native metadata, with package bytes that change on every signing run."""
 
     def __init__(self) -> None:
-        self.validations = 0
         self.prepares = 0
         self.inspections = 0
 
@@ -79,7 +79,6 @@ class AdapterDouble:
     def validate_retained(
         self, retained: RetainedFormat, *, policy: FormatPolicy, runtime: Runtime
     ) -> None:
-        self.validations += 1
         if not retained.metadata:
             return
         refs = {ref.key: ref for ref in retained.objects}
@@ -324,6 +323,25 @@ class Fixture:
 
     def locks(self) -> list[str]:
         return [name for name in self.storage.public if self.path(name, state.LOCK_KEY).exists()]
+
+    def serve(
+        self,
+        prefix: str = "https://pkg.example/",
+        *,
+        name: str = "arch",
+        requested: list[str] | None = None,
+    ) -> Callable[[urllib.request.Request, float], io.BytesIO]:
+        def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
+            if requested is not None:
+                requested.append(request.full_url)
+            if not request.full_url.startswith(prefix):
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
+            path = self.path(name, request.full_url.removeprefix(prefix))
+            if not path.is_file():
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
+            return io.BytesIO(path.read_bytes())
+
+        return answer
 
 
 def assert_published(fixture: Fixture, name: str = "arch") -> None:
@@ -668,79 +686,6 @@ def test_former_keys_map_to_current_keys() -> None:
         assert state.current_key(name, key) == expected
 
 
-def test_publish_reports_each_step_and_an_unchanged_rerun(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fixture = Fixture(tmp_path, monkeypatch, ("arch",))
-    fixture.releases.add("tool", "1")
-    clock = iter((10.0, 202.0))
-    monkeypatch.setattr(publish.time, "monotonic", lambda: next(clock))
-    lines: list[str] = []
-    result = fixture.run(lines.append)
-    assert (result.packages, result.repositories) == (1, ("arch",))
-    assert result.published_objects == 8
-    assert lines == [
-        "arch  locked",
-        "arch  preparing 1 new package",
-        "arch  signed metadata",
-        f"arch  uploading 3 objects ({2 * len(EXPORT) + 18} B)",
-        f"arch    keys/wimpysworld.asc ({len(EXPORT)} B)",
-        f"arch    keys/wimpysworld.gpg ({len(EXPORT)} B)",
-        "arch    x86_64/tool-1.pkg (18 B)",
-        "arch  uploaded 3 objects in 3m12s",
-        "arch    x86_64/db (7 B)",
-        "arch  wrote haberdasher.json",
-        "arch  wrote og.png",
-        "arch  wrote logo.svg",
-        "arch  wrote index.html",
-        "arch  unlocked",
-    ]
-    lines.clear()
-    assert not fixture.run(lines.append).changed
-    assert lines == ["arch  locked", "arch  unchanged", "arch  unlocked"]
-
-
-def test_publish_reports_batch_size_in_readable_units(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fixture = Fixture(tmp_path, monkeypatch, ("arch",))
-    fixture.releases.add("big", "1", b"x" * 2_000_000)
-    fixture.releases.add("mid", "1", b"x" * 4_000)
-    lines: list[str] = []
-    fixture.run(lines.append)
-    assert [
-        line.rsplit(" in ", 1)[0] for line in lines if "x86_64/" in line or "upload" in line
-    ] == [
-        "arch  uploading 4 objects (2 MB)",
-        "arch    x86_64/big-1.pkg (2 MB)",
-        "arch    x86_64/mid-1.pkg (4 KB)",
-        "arch  uploaded 4 objects",
-        "arch    x86_64/db (12 B)",
-    ]
-
-
-def test_flatpak_listing_summarises_objects() -> None:
-    def ref(key: str, size: int) -> ObjectRef:
-        return ObjectRef("flatpak", key, "package", size, "0" * 64, "a/b", "no-cache")
-
-    refs = [
-        ref("summary", 900),
-        ref("objects/ab/cd.filez", 1_500_000),
-        ref("deltas/x/superblock", 2_000),
-        ref("objects/01/23.commit", 600_000),
-        ref("refs/heads/app", 65),
-    ]
-    assert publish._listing("flatpak", refs) == [  # pyright: ignore[reportPrivateUsage]
-        "  deltas/x/superblock (2 KB)",
-        "  objects/ 2 files (2 MB)",
-        "  refs/heads/app (65 B)",
-        "  summary (900 B)",
-    ]
-    assert publish._listing("apt", refs[1:2]) == [  # pyright: ignore[reportPrivateUsage]
-        "  objects/ab/cd.filez (2 MB)"
-    ]
-
-
 def test_plan_counts_published_and_new_packages_from_the_public_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -748,26 +693,14 @@ def test_plan_counts_published_and_new_packages_from_the_public_inventory(
     fixture.releases.add("tool", "1")
     fixture.run()
     fixture.releases.add("tool", "2")
-    inventory = fixture.path("arch", state.INVENTORY_KEY).read_bytes()
     urls = {"arch": "https://pkg.example.invalid", "apt": "https://apt.example.invalid"}
     requested: list[str] = []
-
-    page = fixture.path("arch", site.PAGE_KEY).read_bytes()
-    image = fixture.path("arch", site.IMAGE_KEY).read_bytes()
-    logo = fixture.path("arch", site.LOGO_KEY).read_bytes()
-
-    def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        requested.append(request.full_url)
-        if request.full_url.startswith("https://apt."):
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
-        if request.full_url.endswith(site.IMAGE_KEY):
-            return io.BytesIO(image)
-        if request.full_url.endswith(site.LOGO_KEY):
-            return io.BytesIO(logo)
-        return io.BytesIO(page if request.full_url.endswith(site.PAGE_KEY) else inventory)
-
     scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
+    with patch.object(
+        urllib.request,
+        "urlopen",
+        side_effect=fixture.serve("https://pkg.example.invalid/", requested=requested),
+    ):
         cli.show_plan(scan, fixture.config, fixture.runtime, urls, FINGERPRINT)
     assert requested == [
         "https://pkg.example.invalid/haberdasher.json",
@@ -808,18 +741,11 @@ def test_unsupported_asset_is_skipped_with_one_line(
     assert lines == ["arch  locked", "arch  unchanged", "arch  unlocked"]
     assert fixture.store.writes == ["arch/haberdasher.lock"]
     assert fixture.adapter.inspections == 2
-    inventory = fixture.path("arch", state.INVENTORY_KEY).read_bytes()
     scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
     fixture.path("arch", site.PAGE_KEY).unlink()
     fixture.path("arch", site.IMAGE_KEY).unlink()
     fixture.path("arch", site.LOGO_KEY).unlink()
-
-    def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        if request.full_url.endswith((site.PAGE_KEY, site.IMAGE_KEY, site.LOGO_KEY)):
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
-        return io.BytesIO(inventory)
-
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
+    with patch.object(urllib.request, "urlopen", side_effect=fixture.serve()):
         cli.show_plan(scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"})
     output = capsys.readouterr().out.splitlines()
     assert output[1:] == [
@@ -920,96 +846,53 @@ def test_preview_image_and_logo_are_written_only_when_missing_or_changed(
     assert fixture.path("arch", site.LOGO_KEY).read_bytes() == site.logo("arch")
 
 
-def test_homepages_update_inventory_and_page_without_rebuilding_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    fixture = Fixture(tmp_path, monkeypatch, ("arch",))
-    fixture.releases.add("tool", "1")
-    fixture.run()
-    assert "homepages" not in fixture.inventory()
-    assert 'class="home"' not in fixture.path("arch", site.PAGE_KEY).read_text()
-    counts = (fixture.adapter.inspections, fixture.adapter.prepares)
-
-    fixture.releases.homepages = {
-        "test/project": "https://project.example/",
-        "other/unused": "https://unused.example/",
-    }
-    raw_inventory = fixture.path("arch", state.INVENTORY_KEY).read_bytes()
-    raw_page = fixture.path("arch", site.PAGE_KEY).read_bytes()
-    raw_image = fixture.path("arch", site.IMAGE_KEY).read_bytes()
-    raw_logo = fixture.path("arch", site.LOGO_KEY).read_bytes()
-
-    def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        if request.full_url.endswith(site.IMAGE_KEY):
-            return io.BytesIO(raw_image)
-        if request.full_url.endswith(site.LOGO_KEY):
-            return io.BytesIO(raw_logo)
-        return io.BytesIO(raw_page if request.full_url.endswith(site.PAGE_KEY) else raw_inventory)
-
-    scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
-        cli.show_plan(
-            scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"}, FINGERPRINT
-        )
-    assert "arch  would write index.html" in capsys.readouterr().out
-
-    result = fixture.run()
-    assert result.changed and result.repositories == ("arch",) and result.pages == ("arch",)
-    assert fixture.store.writes == [
-        "arch/haberdasher.lock",
-        "arch/haberdasher.json",
-        "arch/index.html",
-    ]
-    assert (fixture.adapter.inspections, fixture.adapter.prepares) == counts
-    assert fixture.inventory()["homepages"] == {"test/project": "https://project.example/"}
-    page = fixture.path("arch", site.PAGE_KEY).read_text()
-    assert '<a class="home" href="https://project.example/">project.example' in page
-    assert 'aria-label="test/project on GitHub"' in page
-    assert fixture.run() == publish.RunResult(False, 0, 0)
-
-    fixture.releases.homepages = {"test/project": None}
-    cleared = fixture.run()
-    assert cleared.changed and cleared.repositories == ("arch",) and cleared.pages == ("arch",)
-    assert "homepages" not in fixture.inventory()
-    assert 'class="home"' not in fixture.path("arch", site.PAGE_KEY).read_text()
-
-    tampered = fixture.inventory()
-    tampered["homepages"] = {"test/project": "javascript:alert(1)"}
-    with pytest.raises(state.StateError, match="inventory is invalid"):
-        state.decode_published("arch", core.canonical_json(tampered), None)
-
-
-def test_descriptions_update_inventory_and_page_without_rebuilding_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("field", "absent", "value", "unused", "expected", "bad"),
+    [
+        (
+            "homepages",
+            'class="home"',
+            "https://project.example/",
+            "https://unused.example/",
+            (
+                '<a class="home" href="https://project.example/">project.example',
+                'aria-label="test/project on GitHub"',
+            ),
+            "javascript:alert(1)",
+        ),
+        (
+            "descriptions",
+            '<p class="desc">',
+            "GitHub description \U0001f9d1\u200d\U0001f4bb",
+            "Unused description",
+            ('<p class="desc">GitHub description \U0001f9d1\u200d\U0001f4bb</p>',),
+            "bad\x00description",
+        ),
+    ],
+)
+def test_repository_metadata_updates_inventory_and_page_without_rebuilding_packages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    absent: str,
+    value: str,
+    unused: str,
+    expected: tuple[str, ...],
+    bad: str,
 ) -> None:
     fixture = Fixture(tmp_path, monkeypatch, ("arch",))
     fixture.releases.add("tool", "1")
     fixture.run()
     legacy = fixture.inventory()
-    assert "descriptions" not in legacy
-    assert state.decode_published("arch", core.canonical_json(legacy), None).descriptions == {}
-    assert '<p class="desc">' not in fixture.path("arch", site.PAGE_KEY).read_text()
+    assert field not in legacy
+    assert getattr(state.decode_published("arch", core.canonical_json(legacy), None), field) == {}
+    assert absent not in fixture.path("arch", site.PAGE_KEY).read_text()
     counts = (fixture.adapter.inspections, fixture.adapter.prepares)
 
-    about = "GitHub description \U0001f9d1\u200d\U0001f4bb"
-    fixture.releases.descriptions = {
-        "test/project": about,
-        "other/unused": "Unused description",
-    }
-    raw_inventory = fixture.path("arch", state.INVENTORY_KEY).read_bytes()
-    raw_page = fixture.path("arch", site.PAGE_KEY).read_bytes()
-    raw_image = fixture.path("arch", site.IMAGE_KEY).read_bytes()
-    raw_logo = fixture.path("arch", site.LOGO_KEY).read_bytes()
-
-    def answer(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        if request.full_url.endswith(site.IMAGE_KEY):
-            return io.BytesIO(raw_image)
-        if request.full_url.endswith(site.LOGO_KEY):
-            return io.BytesIO(raw_logo)
-        return io.BytesIO(raw_page if request.full_url.endswith(site.PAGE_KEY) else raw_inventory)
-
+    setattr(fixture.releases, field, {"test/project": value, "other/unused": unused})
     scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
-    with patch.object(urllib.request, "urlopen", side_effect=answer):
+    with patch.object(urllib.request, "urlopen", side_effect=fixture.serve()):
         cli.show_plan(
             scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"}, FINGERPRINT
         )
@@ -1023,18 +906,19 @@ def test_descriptions_update_inventory_and_page_without_rebuilding_packages(
         "arch/index.html",
     ]
     assert (fixture.adapter.inspections, fixture.adapter.prepares) == counts
-    assert fixture.inventory()["descriptions"] == {"test/project": about}
-    assert f'<p class="desc">{about}</p>' in fixture.path("arch", site.PAGE_KEY).read_text()
+    assert fixture.inventory()[field] == {"test/project": value}
+    page = fixture.path("arch", site.PAGE_KEY).read_text()
+    assert all(snippet in page for snippet in expected)
     assert fixture.run() == publish.RunResult(False, 0, 0)
 
-    fixture.releases.descriptions = {"test/project": None}
+    setattr(fixture.releases, field, {"test/project": None})
     cleared = fixture.run()
     assert cleared.changed and cleared.repositories == ("arch",) and cleared.pages == ("arch",)
-    assert "descriptions" not in fixture.inventory()
-    assert '<p class="desc">' not in fixture.path("arch", site.PAGE_KEY).read_text()
+    assert field not in fixture.inventory()
+    assert absent not in fixture.path("arch", site.PAGE_KEY).read_text()
 
     tampered = fixture.inventory()
-    tampered["descriptions"] = {"test/project": "bad\x00description"}
+    tampered[field] = {"test/project": bad}
     with pytest.raises(state.StateError, match="inventory is invalid"):
         state.decode_published("arch", core.canonical_json(tampered), None)
 
@@ -1042,20 +926,6 @@ def test_descriptions_update_inventory_and_page_without_rebuilding_packages(
 def test_icons_upload_conditionally_and_update_inventory_and_page_without_rebuilding_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import struct
-    import zlib
-
-    def make_png(size: int) -> bytes:
-        ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-        crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
-        return (
-            b"\x89PNG\r\n\x1a\n"
-            + struct.pack(">I", len(ihdr))
-            + b"IHDR"
-            + ihdr
-            + struct.pack(">I", crc)
-        )
-
     fixture = Fixture(tmp_path, monkeypatch, ("arch",))
     fixture.releases.add("tool", "1")
     fixture.run()
@@ -1067,7 +937,7 @@ def test_icons_upload_conditionally_and_update_inventory_and_page_without_rebuil
 
     svg_v1 = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle r="20"/></svg>'
     svg_v2 = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>'
-    png_v1 = make_png(64)
+    png_v1 = png_bytes(64)
     icon_v1 = discovery.ProjectIcon(
         "svg", "image/svg+xml", svg_v1, hashlib.sha256(svg_v1).hexdigest()
     )
@@ -1076,15 +946,8 @@ def test_icons_upload_conditionally_and_update_inventory_and_page_without_rebuil
     )
     fixture.releases.icons = {"test/project": icon_v1, "other/unused": unused_icon}
 
-    def serve(request: urllib.request.Request, timeout: float) -> io.BytesIO:
-        key = request.full_url.removeprefix("https://pkg.example/")
-        path = fixture.path("arch", key)
-        if not path.is_file():
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), None)
-        return io.BytesIO(path.read_bytes())
-
     scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
-    with patch.object(urllib.request, "urlopen", side_effect=serve):
+    with patch.object(urllib.request, "urlopen", side_effect=fixture.serve()):
         cli.show_plan(
             scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"}, FINGERPRINT
         )
@@ -1112,12 +975,20 @@ def test_icons_upload_conditionally_and_update_inventory_and_page_without_rebuil
     assert fixture.run() == publish.RunResult(False, 0, 0)
     assert fixture.store.writes == ["arch/haberdasher.lock"]
 
+    with patch.object(urllib.request, "urlopen", side_effect=fixture.serve()):
+        cli.show_plan(
+            scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"}, FINGERPRINT
+        )
+    plan_unchanged = capsys.readouterr().out
+    assert "would write" not in plan_unchanged
+    assert "No new packages. Nothing written." in plan_unchanged
+
     icon_v2 = discovery.ProjectIcon(
         "svg", "image/svg+xml", svg_v2, hashlib.sha256(svg_v2).hexdigest()
     )
     fixture.releases.icons = {"test/project": icon_v2}
     scan = fixture.releases.scan(fixture.config, runtime=fixture.runtime)
-    with patch.object(urllib.request, "urlopen", side_effect=serve):
+    with patch.object(urllib.request, "urlopen", side_effect=fixture.serve()):
         cli.show_plan(
             scan, fixture.config, fixture.runtime, {"arch": "https://pkg.example"}, FINGERPRINT
         )

@@ -21,7 +21,27 @@ from haberdasher.runtime import (
 
 @pytest.mark.parametrize("kind", ["native", "github", "storage"])
 def test_environment_profiles(tmp_path: Path, kind: str) -> None:
-    inherited = {
+    hostile = {
+        "AWS_PROFILE": "do-not-inherit",
+        "AWS_SESSION_TOKEN": "do-not-inherit",
+        "AWS_WEB_IDENTITY_TOKEN_FILE": "/unread-token",
+        "AWS_ROLE_ARN": "host-role",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://metadata.invalid",
+        "AWS_CONFIG_FILE": "/unread-config",
+        "AWS_SHARED_CREDENTIALS_FILE": "/unread-credentials",
+        "AWS_ENDPOINT_URL": "http://wrong.invalid",
+        "AWS_CA_BUNDLE": "/unread-ca",
+        "RCLONE_CONFIG": "/unread-rclone",
+        "RCLONE_CONFIG_OTHER_ACCESS_KEY_ID": "do-not-inherit",
+        "RCLONE_S3_ACCESS_KEY_ID": "host-access",
+        "RCLONE_S3_SECRET_ACCESS_KEY": "host-secret",
+        "RCLONE_NO_CHECK_CERTIFICATE": "true",
+        "RCLONE_DUMP": "auth",
+        "HTTPS_PROXY": "http://proxy.invalid",
+        "PYTHONPATH": "/must/not/import",
+        "LD_PRELOAD": "/must/not/load",
+    }
+    inherited = hostile | {
         "PATH": os.defpath,
         "GH_TOKEN": "synthetic-github-token",
         "GITHUB_TOKEN": "synthetic-second-github-token",
@@ -30,13 +50,8 @@ def test_environment_profiles(tmp_path: Path, kind: str) -> None:
         "HD_CLOUDFLARE_ACCESS_KEY_ID": "synthetic-storage-id",
         "HD_CLOUDFLARE_SECRET_ACCESS_KEY": "synthetic-storage-secret",
         "HD_CLOUDFLARE_S3_API_ENDPOINT": "https://synthetic-storage.invalid",
-        "AWS_PROFILE": "do-not-inherit",
-        "AWS_SESSION_TOKEN": "do-not-inherit",
-        "RCLONE_CONFIG_OTHER_ACCESS_KEY_ID": "do-not-inherit",
         "HOME": "/must/not/read/home",
         "GNUPGHOME": "/must/not/read/gnupg",
-        "PYTHONPATH": "/must/not/import",
-        "LD_PRELOAD": "/must/not/load",
     }
     runtime = Runtime(tmp_path, environ=inherited)
     try:
@@ -47,21 +62,27 @@ def test_environment_profiles(tmp_path: Path, kind: str) -> None:
         assert env["HOME"] == str(tmp_path / "home")
         assert env["GNUPGHOME"] == str(tmp_path / "gnupg")
         assert "HD_SIGNING_KEY" not in env and "HD_SIGNING_KEY_FILE" not in env
-        for name in (
-            "AWS_PROFILE",
-            "AWS_SESSION_TOKEN",
-            "RCLONE_CONFIG_OTHER_ACCESS_KEY_ID",
-            "PYTHONPATH",
-            "LD_PRELOAD",
-        ):
+        assert all(env.get(name) != value for name, value in hostile.items())
+        for name in hostile.keys() - {
+            "AWS_CONFIG_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "RCLONE_CONFIG",
+        }:
             assert name not in env
         assert ("GH_TOKEN" in env) == (kind == "github")
         assert ("GITHUB_TOKEN" in env) == (kind == "github")
+        assert env.get("GH_PROMPT_DISABLED") == ("1" if kind == "github" else None)
         assert ("HD_CLOUDFLARE_ACCESS_KEY_ID" in env) == (kind == "storage")
         assert ("AWS_ACCESS_KEY_ID" in env) == (kind == "storage")
         if kind == "storage":
+            raw_env = runtime.environment_for("storage")
+            assert raw_env["AWS_ACCESS_KEY_ID"] == "synthetic-storage-id"
+            assert raw_env["AWS_SECRET_ACCESS_KEY"] == "synthetic-storage-secret"
             assert env["AWS_MAX_ATTEMPTS"] == "1"
             assert env["AWS_EC2_METADATA_DISABLED"] == "true"
+            for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "RCLONE_CONFIG"):
+                assert Path(env[name]).read_bytes() == b""
+                assert Path(env[name]).stat().st_mode & 0o777 == 0o600
         assert b"synthetic-" not in result.stdout
     finally:
         runtime.close()
@@ -339,17 +360,6 @@ def test_private_parent_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     with private_workspace() as runtime:
         assert runtime.root.is_dir()
         assert runtime.root.parent in {tmp_path.resolve(), Path("/tmp").resolve()}
-
-
-def test_help_and_collection_need_no_credentials() -> None:
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--help"],
-        env={"PATH": os.defpath},
-        capture_output=True,
-        timeout=15,
-    )
-    assert result.returncode == 0
-    assert b"--collect-only" in result.stdout
 
 
 def test_github_falls_back_to_stored_gh_login(

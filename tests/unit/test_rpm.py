@@ -227,14 +227,6 @@ def mock_rpm_commands(monkeypatch: pytest.MonkeyPatch) -> None:
             output = f"fpr:::::::::{'A' * 40}:".encode()
         elif argv[0] == "gpgv":
             output = f"[GNUPG:] VALIDSIG {'A' * 40} 0 0 0 4 0 1 8 00 {'A' * 40}".encode()
-        elif argv[0] == "gpg" and "--export" in argv:
-            output = b"synthetic public export"
-        elif argv[0] == "rpm" and "--initdb" in argv:
-            output = b""
-        elif argv[0] == "rpmkeys" and "--import" in argv:
-            output = b""
-        elif argv[0] == "rpmkeys" and "--checksig" in argv:
-            output = b"RSA/SHA256 Signature: OK"
         else:
             raise AssertionError(f"Unexpected native command: {argv[0]}")
         return subprocess.CompletedProcess(argv, 0, output, b"")

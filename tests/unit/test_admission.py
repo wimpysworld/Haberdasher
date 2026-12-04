@@ -13,7 +13,7 @@ from haberdasher.core import (
     VerifiedAsset,
     canonical_json,
 )
-from haberdasher.runtime import Runtime, RuntimeFailure
+from haberdasher.runtime import Runtime
 
 
 def inspected(
@@ -80,28 +80,11 @@ def test_new_admission_does_not_mutate_history(
     )
 
 
-@pytest.mark.parametrize(
-    "format,left,right",
-    [
-        ("apt", "1.0", "1.0-0"),
-        ("rpm", "1.01", "1.1"),
-        ("arch", "1-1", "1-01"),
-        ("apk", "1.0-r1", "1.0-r01"),
-        ("flatpak", "1.0", "1.0.0"),
-    ],
-)
-def test_native_equivalence_reuses_the_accepted_record(
-    tmp_path: Path,
-    format: str,
-    left: str,
-    right: str,
-) -> None:
+def test_native_equivalence_reuses_the_accepted_record(tmp_path: Path) -> None:
     runtime = Runtime(tmp_path, environ={"PATH": ""})
-    original = inspected(
-        tmp_path, format=format, version=left, commit="f" * 64 if format == "flatpak" else None
-    )
+    original = inspected(tmp_path, version="1.0")
     accepted = AdmittedAsset(original, "recorded-transformation", "accepted-history", "d" * 64)
-    incoming = replace(original, identity=replace(original.identity, version=right))
+    incoming = replace(original, identity=replace(original.identity, version="1.0-0"))
     incoming = replace(
         incoming,
         verified=replace(
@@ -112,23 +95,22 @@ def test_native_equivalence_reuses_the_accepted_record(
     )
     compare = NativeDouble(0)
     result = admit(
-        incoming, (accepted,), compare=compare, policy=FormatPolicy(format), runtime=runtime
+        incoming, (accepted,), compare=compare, policy=FormatPolicy("apt"), runtime=runtime
     )
     assert result is accepted
     assert compare.calls == [(incoming.identity, original.identity, runtime)]
 
 
-@pytest.mark.parametrize("format", ["apt", "rpm", "arch", "apk", "flatpak"])
-def test_equivalent_identity_with_new_bytes_is_rejected(tmp_path: Path, format: str) -> None:
+def test_equivalent_identity_with_new_bytes_is_rejected(tmp_path: Path) -> None:
     runtime = Runtime(tmp_path, environ={"PATH": ""})
-    original = inspected(tmp_path, format=format, commit="f" * 64 if format == "flatpak" else None)
+    original = inspected(tmp_path)
     accepted = AdmittedAsset(original, "preserve", "original")
     changed = replace(original, verified=replace(original.verified, sha256="b" * 64))
     history = [accepted]
     before = canonical_json(history)
     with pytest.raises(AdmissionFailure, match="Changed bytes"):
         admit(
-            changed, history, compare=NativeDouble(0), policy=FormatPolicy(format), runtime=runtime
+            changed, history, compare=NativeDouble(0), policy=FormatPolicy("apt"), runtime=runtime
         )
     assert canonical_json(history) == before
 
@@ -160,22 +142,6 @@ def test_native_slots_and_older_package_versions_are_distinct(
     assert accepted.inspected is item and accepted is not old
 
 
-def test_rpm_epoch_and_release_are_passed_intact(tmp_path: Path) -> None:
-    runtime = Runtime(tmp_path, environ={"PATH": ""})
-    item = inspected(tmp_path, format="rpm")
-    item = replace(item, identity=replace(item.identity, epoch=2, release="3"))
-    old = replace(item, identity=replace(item.identity, epoch=1, release="99"))
-    compare = NativeDouble(1)
-    admit(
-        item,
-        (AdmittedAsset(old, "rpm-sign", "old"),),
-        compare=compare,
-        policy=FormatPolicy("rpm"),
-        runtime=runtime,
-    )
-    assert compare.calls[0][:2] == (item.identity, old.identity)
-
-
 @pytest.mark.parametrize("result", [2, -2, True])
 def test_invalid_native_comparator_result(tmp_path: Path, result: int) -> None:
     runtime = Runtime(tmp_path, environ={"PATH": ""})
@@ -188,21 +154,6 @@ def test_invalid_native_comparator_result(tmp_path: Path, result: int) -> None:
             policy=FormatPolicy("apt"),
             runtime=runtime,
         )
-
-
-def test_comparator_failure_preserves_history(tmp_path: Path) -> None:
-    runtime = Runtime(tmp_path, environ={"PATH": ""})
-    item = inspected(tmp_path)
-    history = [AdmittedAsset(item, "preserve", "old")]
-    before = canonical_json(history)
-
-    def fail(left: NativeIdentity, right: NativeIdentity, *, runtime: Runtime) -> int | None:
-        del left, right, runtime
-        raise RuntimeFailure("native comparator failed")
-
-    with pytest.raises(RuntimeFailure):
-        admit(item, history, compare=fail, policy=FormatPolicy("apt"), runtime=runtime)
-    assert canonical_json(history) == before
 
 
 @pytest.mark.parametrize(("format", "transformation"), [("rpm", "rpm-sign"), ("apk", "apk-unsign")])

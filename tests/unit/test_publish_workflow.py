@@ -32,7 +32,7 @@ def test_publish_gates_and_step_inputs(workflow: dict[str, Any]) -> None:
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     )
     assert job["environment"] == "publisher"
-    assert "env" not in workflow and "env" not in job
+    assert "env" not in workflow and "env" not in job and "permissions" not in job
     steps = job["steps"]
     assert steps[0]["with"]["persist-credentials"] == "false"
     assert all("env" not in step for step in steps[:-1])
