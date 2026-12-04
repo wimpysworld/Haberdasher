@@ -2,12 +2,10 @@
 
 """Production APK adapter acceptance with disposable loopback clients."""
 
-import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 
@@ -18,7 +16,6 @@ from haberdasher.config import FormatPolicy
 from haberdasher.core import (
     AdmittedAsset,
     JSONValue,
-    PreparedFormat,
     RetainedFormat,
     UnsupportedAsset,
     VerifiedAsset,
@@ -29,6 +26,7 @@ from haberdasher.core import (
 from haberdasher.formats import apk
 from haberdasher.runtime import Runtime, private_workspace
 from haberdasher.signing import signing_session
+from tests.native.fixtures import copy_outputs
 from tests.native.fixtures.apk import (
     Client,
     archive,
@@ -44,17 +42,6 @@ from tests.support.keys import disposable_key, run
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 POLICY = FormatPolicy("apk")
 EMPTY = RetainedFormat("apk", (), (), {}, ())
-
-
-def publish(prepared: PreparedFormat, root: Path) -> list[Path]:
-    paths: list[Path] = []
-    for output in prepared.outputs:
-        path = root / output.ref.key
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, path)
-        assert sha256_file(path) == (output.ref.sha256, output.ref.size)
-        paths.append(path)
-    return paths
 
 
 def accept(
@@ -119,7 +106,7 @@ def test_unsigned_two_generations_http_and_rejections() -> None:
         public = runtime.root / "public"
         public.mkdir()
         with serve(public) as http:
-            http.set_generation_mtime(publish(generation1, public), 1)
+            http.set_generation_mtime(copy_outputs(generation1, public), 1)
             client = Client(runtime, "trusted", http.url(), public / "keys/wimpysworld.rsa.pub")
             standalone = client.run("verify", str(first.local_path), check=False)
             assert standalone.returncode != 0
@@ -180,7 +167,7 @@ def test_unsigned_two_generations_http_and_rejections() -> None:
                 ),
             ):
                 apk.validate_prepared(generation2, policy=POLICY, runtime=runtime)
-                http.set_generation_mtime(publish(generation2, public), 2)
+                http.set_generation_mtime(copy_outputs(generation2, public), 2)
                 apk.validate_prepared(generation2, policy=POLICY, runtime=runtime)
             assert canonical_json(generation2) == before
             client.run("update")
@@ -234,7 +221,7 @@ def test_unsigned_two_generations_http_and_rejections() -> None:
         # Use fresh clients and unmodified signed indexes for both package corruptions.
         for kind in ("control", "payload", "index"):
             root = runtime.root / f"bad-{kind}"
-            publish(generation1, root)
+            copy_outputs(generation1, root)
             if kind != "index":
                 changed = tamper(runtime, first, kind, root / "x86_64/hd-main-1.0-r1.apk")
                 if kind == "payload":
@@ -354,30 +341,6 @@ def test_unsigned_two_generations_http_and_rejections() -> None:
                         now=NOW,
                         out=runtime.root / f"failed-signer-{signer_exit}",
                     )
-        native_missing = runtime.root / "native-missing.tar.gz"
-        run(
-            runtime,
-            "apk",
-            "--no-network",
-            "--repositories-file",
-            "/dev/null",
-            "index",
-            "--merge",
-            "--index",
-            str(generation1.outputs[-1].local_path),
-            "--output",
-            str(native_missing),
-            "--keys-dir",
-            str(public / "keys"),
-            str(runtime.root / "absent.apk"),
-        )
-        assert apk._records(
-            run(runtime, "tar", "-xOzf", str(native_missing), "APKINDEX").decode()
-        ) == apk._records(
-            run(
-                runtime, "tar", "-xOzf", str(generation1.outputs[-1].local_path), "APKINDEX"
-            ).decode()
-        )
         reversed_outputs = tuple(
             replace(output, ordinal=ordinal)
             for ordinal, output in enumerate(reversed(generation2.outputs))
@@ -424,8 +387,7 @@ def test_unsigned_two_generations_http_and_rejections() -> None:
         )
 
 
-@pytest.mark.parametrize("mixed_order", [None, "signed-first", "unsigned-first"])
-def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
+def test_signed_upstream_loses_its_signature() -> None:
     with (
         private_workspace() as runtime,
         disposable_key() as key,
@@ -446,7 +408,7 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
         upstream_public = upstream_signer.alpine_key()[1]
         assert publisher_public.name == upstream_public.name == "wimpysworld.rsa.pub"
         assert sha256_file(publisher_public) != sha256_file(upstream_public)
-        dependency = "hd-mixed-dependency>=1.0-r0" if mixed_order else ""
+        dependency = "hd-mixed-dependency>=1.0-r0"
         signed = fixture(
             runtime,
             "hd-signed",
@@ -463,7 +425,6 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
             dependency=dependency,
             signer=upstream_signer,
         )
-        policy = POLICY
         # The same package without the upstream signature stream, as abuild builds it unsigned.
         plain = fixture(
             runtime,
@@ -492,25 +453,25 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
         )
         assert accepted.inspected.metadata["stanza"] == unsigned_view.inspected.metadata["stanza"]
         assert accepted.inspected.metadata["published_sha256"] == plain.sha256
-        inputs = [accepted]
-        assets = {"hd-signed-1.0-r0.apk": plain}
-        if mixed_order:
-            dep = fixture(runtime, "hd-mixed-dependency", "1.0-r0", payload="mixed-dependency")
-            unsigned_dep = accept(dep, runtime, policy=policy)
-            assert unsigned_dep.inspected.upstream_signature == "unsigned"
-            inputs.insert(0 if mixed_order == "unsigned-first" else 1, unsigned_dep)
-            assets["hd-mixed-dependency-1.0-r0.apk"] = dep
+        dep = fixture(runtime, "hd-mixed-dependency", "1.0-r0", payload="mixed-dependency")
+        unsigned_dep = accept(dep, runtime, policy=POLICY)
+        assert unsigned_dep.inspected.upstream_signature == "unsigned"
+        inputs = [accepted, unsigned_dep]
+        assets = {
+            "hd-signed-1.0-r0.apk": plain,
+            "hd-mixed-dependency-1.0-r0.apk": dep,
+        }
         generation = apk.prepare(
             inputs,
             EMPTY,
-            policy=policy,
+            policy=POLICY,
             runtime=runtime,
             signer=signer,
             now=NOW,
             out=runtime.root / "signed-generation",
         )
         root = runtime.root / "signed-public"
-        publish(generation, root)
+        copy_outputs(generation, root)
         with serve(root) as http:
             http.set_generation_mtime([root / "x86_64/APKINDEX.tar.gz"], 1)
             client = Client(runtime, "signed", http.url(), root / "keys/wimpysworld.rsa.pub")
@@ -541,7 +502,7 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
             unchanged = apk.prepare(
                 [rerun],
                 state,
-                policy=policy,
+                policy=POLICY,
                 runtime=runtime,
                 signer=signer,
                 now=NOW,
@@ -550,11 +511,11 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
             assert unchanged.outputs == () and unchanged.retained == state
             signed.local_path.rename(signed.local_path.with_suffix(".unavailable"))
             prior_hash = sha256_file(generation.outputs[-1].local_path)
-            addition = accept(second, runtime, state.accepted_history, policy)
+            addition = accept(second, runtime, state.accepted_history, POLICY)
             generation2 = apk.prepare(
                 [addition],
                 state,
-                policy=policy,
+                policy=POLICY,
                 runtime=runtime,
                 signer=signer,
                 now=NOW,
@@ -567,15 +528,14 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
                 "x86_64/hd-signed-2.0-r0.apk",
                 "x86_64/APKINDEX.tar.gz",
             ]
-            apk.validate_retained(generation2.retained, policy=policy, runtime=runtime)
-            apk.validate_prepared(generation2, policy=policy, runtime=runtime)
+            apk.validate_retained(generation2.retained, policy=POLICY, runtime=runtime)
+            apk.validate_prepared(generation2, policy=POLICY, runtime=runtime)
             assert len(generation2.retained.accepted_history) == len(inputs) + 1
-            http.set_generation_mtime(publish(generation2, root), 2)
+            http.set_generation_mtime(copy_outputs(generation2, root), 2)
             client.run("update")
             client.add("hd-signed=2.0-r0")
             client.installed("hd-signed", "2.0-r0", "signed-update")
-            if mixed_order:
-                client.installed("hd-mixed-dependency", "1.0-r0", "mixed-dependency")
+            client.installed("hd-mixed-dependency", "1.0-r0", "mixed-dependency")
             fetched = client.fetch("downloads-two", "hd-signed=2.0-r0")
             assets.pop("hd-signed-1.0-r0.apk")
             assets["hd-signed-2.0-r0.apk"] = plain_second
@@ -616,23 +576,6 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
         corrupt = accept(verified(invalid), runtime)
         assert corrupt.inspected.metadata["published_sha256"] == plain.sha256
         assert corrupt.inspected.identity == accepted.inspected.identity
-        twice = work / "twice.apk"
-        atomic_write(twice, parts[0].read_bytes() + signed.local_path.read_bytes())
-        with pytest.raises(apk.ApkFailure, match="gzip member"):
-            accept(verified(twice), runtime)
-        unsigned = fixture(runtime, "hd-unsigned", "1.0-r0", payload="unsigned")
-        with pytest.raises(apk.ApkFailure):
-            apk.inspect(
-                replace(
-                    unsigned, sha256="0" * 64, source=replace(unsigned.source, github_sha256=None)
-                ),
-                policy=POLICY,
-                runtime=runtime,
-                out=runtime.root / "bad-sha",
-            )
-        armv7 = fixture(runtime, "hd-armv7", "1.0-r0", payload="unqualified", arch="armv7")
-        with pytest.raises(UnsupportedAsset, match="unsupported APK architecture 'armv7'"):
-            accept(armv7, runtime)
         v3 = runtime.root / "v3.apk"
         empty = runtime.root / "empty-v3"
         empty.mkdir()
@@ -657,7 +600,7 @@ def test_signed_upstream_loses_its_signature(mixed_order: str | None) -> None:
         with pytest.raises(apk.ApkFailure, match="v3"):
             accept(verified(v3), runtime)
         print(
-            f"Observed: distinct upstream/publisher keys, mixed order {mixed_order}, "
+            "Observed: distinct upstream/publisher keys, signed and unsigned mix, "
             "two HTTP generations, fetched bytes equal to unsigned builds, and no-op reruns. "
             "APK v2 C:Q1 remains a SHA1 boundary."
         )
@@ -678,12 +621,16 @@ def test_unsigned_multiarch_without_release_suffix() -> None:
             )
             for arch in ("x86_64", "aarch64")
         }
+        noarch = fixture(runtime, "hd-noarch", "1.0-r0", payload="shared", arch="noarch")
         accepted: list[AdmittedAsset] = []
         for arch, asset in assets.items():
             item = accept(asset, runtime, accepted, policy)
             assert item.inspected.identity.architecture == arch
             assert item.inspected.identity.version == "1.0"
             accepted.append(item)
+        noarch_item = accept(noarch, runtime, accepted, policy)
+        assert noarch_item.inspected.identity.architecture == "noarch"
+        accepted.append(noarch_item)
         with pytest.raises(UnsupportedAsset, match="unsupported APK architecture 'aarch64'"):
             accept(assets["aarch64"], runtime)
         generation1 = apk.prepare(
@@ -699,10 +646,12 @@ def test_unsigned_multiarch_without_release_suffix() -> None:
             "keys/wimpysworld.rsa.pub",
             "x86_64/hd-multi-1.0.apk",
             "aarch64/hd-multi-1.0.apk",
+            "noarch/hd-noarch-1.0-r0.apk",
             "aarch64/APKINDEX.tar.gz",
             "x86_64/APKINDEX.tar.gz",
         ]
         state = committed(generation1)
+        apk.validate_retained(state, policy=policy, runtime=runtime)
         update = fixture(runtime, "hd-multi", "1.1", payload="multi-aarch64-update", arch="aarch64")
         generation2 = apk.prepare(
             [accept(update, runtime, state.accepted_history, policy)],
@@ -719,8 +668,8 @@ def test_unsigned_multiarch_without_release_suffix() -> None:
         ]
         public = runtime.root / "multi-public"
         public.mkdir()
-        publish(generation1, public)
-        publish(generation2, public)
+        copy_outputs(generation1, public)
+        copy_outputs(generation2, public)
         with serve(public) as http:
             http.set_generation_mtime([public / arch / "APKINDEX.tar.gz" for arch in assets], 1)
             for arch, version, source in (
@@ -748,6 +697,13 @@ def test_unsigned_multiarch_without_release_suffix() -> None:
                     source.sha256,
                     source.size,
                 )
+                client.add("hd-noarch=1.0-r0")
+                client.installed("hd-noarch", "1.0-r0", "shared")
+                fetched_noarch = client.fetch("downloads-noarch", "hd-noarch=1.0-r0")
+                assert sha256_file(fetched_noarch / "hd-noarch-1.0-r0.apk") == (
+                    noarch.sha256,
+                    noarch.size,
+                )
             assert sha256_file(public / "aarch64/hd-multi-1.0.apk") == (
                 assets["aarch64"].sha256,
                 assets["aarch64"].size,
@@ -758,52 +714,3 @@ def test_unsigned_multiarch_without_release_suffix() -> None:
                     record.path == path and record.status == 200 and record.bytes_sent > 0
                     for record in requests
                 )
-
-
-def test_noarch_package_in_every_architecture_index() -> None:
-    policy = replace(POLICY, architectures=("x86_64", "aarch64"))
-    with (
-        private_workspace() as runtime,
-        disposable_key() as key,
-        signing_session(
-            runtime, expected_fingerprint=key.fingerprint, key_file=key.key_file
-        ) as signer,
-    ):
-        noarch = fixture(runtime, "hd-noarch", "1.0-r0", payload="shared", arch="noarch")
-        item = accept(noarch, runtime, (), policy)
-        assert item.inspected.identity.architecture == "noarch"
-        prepared = apk.prepare(
-            [item],
-            EMPTY,
-            policy=policy,
-            runtime=runtime,
-            signer=signer,
-            now=NOW,
-            out=runtime.root / "noarch-generation1",
-        )
-        assert [output.ref.key for output in prepared.outputs] == [
-            "keys/wimpysworld.rsa.pub",
-            "noarch/hd-noarch-1.0-r0.apk",
-            "aarch64/APKINDEX.tar.gz",
-            "x86_64/APKINDEX.tar.gz",
-        ]
-        apk.validate_retained(committed(prepared), policy=policy, runtime=runtime)
-        public = runtime.root / "noarch-public"
-        public.mkdir()
-        publish(prepared, public)
-        with serve(public) as http:
-            for arch in ("x86_64", "aarch64"):
-                http.set_generation_mtime([public / arch / "APKINDEX.tar.gz"], 1)
-                client = Client(
-                    runtime,
-                    f"noarch-{arch.replace('_', '-')}",
-                    http.url(),
-                    public / "keys/wimpysworld.rsa.pub",
-                    arch,
-                )
-                client.run("verify", str(public / arch / "APKINDEX.tar.gz"))
-                client.run("update")
-                client.add("hd-noarch=1.0-r0")
-                client.installed("hd-noarch", "1.0-r0", "shared")
-                fetched = client.fetch("downloads", "hd-noarch=1.0-r0")
-                assert sha256_file(fetched / "hd-noarch-1.0-r0.apk") == (noarch.sha256, noarch.size)

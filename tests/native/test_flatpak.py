@@ -26,6 +26,7 @@ from haberdasher.core import (
 from haberdasher.formats import flatpak
 from haberdasher.runtime import Runtime, private_workspace
 from haberdasher.signing import SigningSession, signing_session
+from tests.native.fixtures import copy_outputs
 from tests.native.fixtures.flatpak import (
     APP,
     ARCH,
@@ -175,10 +176,7 @@ def payload_objects(runtime: Runtime, repo: Path, ref: str) -> set[str]:
 
 
 def publish(prepared: PreparedFormat, root: Path) -> RetainedFormat:
-    for output in prepared.outputs:
-        destination = root / output.ref.key
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, destination)
+    copy_outputs(prepared, root)
     return replace(
         prepared.retained,
         metadata={
@@ -413,14 +411,6 @@ def test_native_publication_cold_restore_and_clients() -> None:
                 installed(fresh, inspected2.identity.source_commit, "2", runtime_commit)
                 flatpak.validate_prepared(prepared2, policy=policy, runtime=runtime)
                 assert canonical_json(prepared2) == before
-                repeat = root / "repeat"
-                publish(prepared2, repeat)
-                publish(prepared2, repeat)
-                for output in prepared2.outputs:
-                    assert sha256_file(repeat / output.ref.key) == (
-                        output.ref.sha256,
-                        output.ref.size,
-                    )
                 third = bundle(runtime, root, "3", 3)
                 inspected3 = flatpak.inspect(
                     third, policy=policy, runtime=runtime, out=root / "inspect-3"

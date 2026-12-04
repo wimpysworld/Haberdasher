@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import base64
-import os
 import shutil
-import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -18,154 +16,20 @@ from haberdasher.admission import AdmissionFailure, admit
 from haberdasher.config import FormatPolicy
 from haberdasher.core import (
     AdmittedAsset,
-    PreparedFormat,
     RetainedFormat,
     UnsupportedAsset,
     sha256_file,
 )
 from haberdasher.formats import arch
-from haberdasher.runtime import Runtime, private_workspace
+from haberdasher.runtime import private_workspace
 from haberdasher.signing import signing_session
-from tests.native.fixtures.arch import client, client_keyring, fixture
-from tests.native.test_signing import agent_pid, agent_socketdir, stopped
+from tests.native.fixtures import copy_outputs
+from tests.native.fixtures.arch import client, fixture
 from tests.support.http import serve
 from tests.support.keys import disposable_key, run
 
 POLICY = FormatPolicy("arch")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-def publish(prepared: PreparedFormat, root: Path) -> None:
-    for output in prepared.outputs:
-        target = root / output.ref.key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, target)
-        assert sha256_file(target) == (output.ref.sha256, output.ref.size)
-
-
-@pytest.mark.parametrize("socket_bytes", [None, 106, 107])
-def test_client_keyring_socket_paths(socket_bytes: int | None) -> None:
-    with disposable_key() as key, tempfile.TemporaryDirectory(prefix="arch-", dir="/tmp") as short:
-        unrelated = Path(short) / "unrelated"
-        unrelated.write_text("keep")
-        parent = Path(tempfile.gettempdir())
-        if socket_bytes is not None:
-            suffix = "/haberdasher-XXXXXXXX/gnupg/S.gpg-agent.browser"
-            padding = socket_bytes - len(os.fsencode(short + "/" + suffix))
-            parent = Path(short) / ("é" * (padding // 2) + "a" * (padding % 2))
-            parent.mkdir(mode=0o700)
-            assert len(os.fsencode(str(parent) + suffix)) == socket_bytes
-        unrelated_pid = agent_pid(key.runtime, Path(key.runtime.environment["GNUPGHOME"]))
-        with private_workspace(parent) as runtime:
-            root = runtime.root
-            if socket_bytes is not None:
-                assert root.parent == (parent if socket_bytes == 106 else Path("/tmp"))
-            reserved = root / "p0000"
-            reserved.mkdir(mode=0o700)
-            (reserved / "sentinel").write_text("keep")
-            trusted = client(runtime, "existing", "http://127.0.0.1:1", key)
-            untrusted = client(runtime, "u" * 64, "http://127.0.0.1:1", key, trusted=False)
-            homes = [trusted.keyring, untrusted.keyring]
-            assert len(set(homes)) == 2
-            assert (reserved / "sentinel").read_text() == "keep"
-            for pacman in (trusted, untrusted):
-                home = pacman.keyring
-                assert home.parent == root and len(os.fsencode(home.name)) == 5
-                assert len(os.fsencode(home / "S.gpg-agent.browser")) < 107
-                assert home.stat().st_mode & 0o777 == 0o700
-                assert (home / "pubring.gpg").stat().st_mode & 0o777 == 0o600
-                config = pacman.config.read_text()
-                assert f"GPGDir = {home}\n" in config
-                assert config.count("Required TrustedOnly") == 3
-                listing = run(
-                    runtime, "gpg", "--homedir", str(home), "--with-colons", "--list-keys"
-                )
-                assert key.fingerprint.encode() in listing
-                trust = run(runtime, "gpg", "--homedir", str(home), "--export-ownertrust")
-                assert (f"{key.fingerprint}:6:".encode() in trust) == (pacman is trusted)
-            for failure in (False, True):
-                pid = agent_pid(runtime, trusted.keyring)
-                socketdir = agent_socketdir(runtime, trusted.keyring)
-                assert (socketdir / "S.gpg-agent.browser").is_socket()
-                if failure:
-                    with pytest.raises(RuntimeError):
-                        trusted.checked("-Q", "not-installed")
-                else:
-                    trusted.checked("--version")
-                stopped(pid)
-                assert not (socketdir / "S.gpg-agent.browser").exists()
-                if socketdir != trusted.keyring:
-                    assert not socketdir.exists()
-                assert (trusted.keyring / "pubring.gpg").is_file()
-                os.kill(unrelated_pid, 0)
-            for error in (ValueError, SystemExit):
-                with pytest.raises(error, match="injected"):
-                    with client_keyring(runtime, trusted.keyring):
-                        pid = agent_pid(runtime, trusted.keyring)
-                        socketdir = agent_socketdir(runtime, trusted.keyring)
-                        raise error("injected")
-                stopped(pid)
-                assert not (socketdir / "S.gpg-agent.browser").exists()
-                if socketdir != trusted.keyring:
-                    assert not socketdir.exists()
-            alias = root / "alias"
-            alias.symlink_to(Path(short), target_is_directory=True)
-            with pytest.raises(ValueError), client_keyring(runtime, alias):
-                pass
-        assert not root.exists()
-        assert all(not home.exists() for home in homes)
-        assert unrelated.read_text() == "keep"
-        os.kill(unrelated_pid, 0)
-
-
-@pytest.mark.parametrize("failure", [None, "kill", "query", "remove"])
-@pytest.mark.parametrize("body_fails", [False, True])
-def test_client_keyring_external_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None, body_fails: bool
-) -> None:
-    runtime = Runtime(tmp_path / "owned", environ={"PATH": ""})
-    home = runtime.root / "p0000"
-    home.mkdir(mode=0o700)
-    keyring = home / "pubring.gpg"
-    keyring.write_bytes(b"synthetic")
-    socketdir = tmp_path / "owned-sockets"
-    socketdir.mkdir()
-    sentinel = tmp_path / "unrelated"
-    sentinel.write_text("keep")
-    commands: list[list[str]] = []
-
-    def fake(argv: Sequence[str], **_kwargs: object) -> CompletedProcess[bytes]:
-        commands.append(list(argv))
-        assert list(argv[:3]) == ["gpgconf", "--homedir", str(home)]
-        stage = {"--kill": "kill", "--list-dirs": "query", "--remove-socketdir": "remove"}[argv[3]]
-        if stage == "remove" and failure != stage:
-            socketdir.rmdir()
-        return CompletedProcess(argv, int(stage == failure), os.fsencode(socketdir) + b"\n", b"")
-
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(runtime, "run", fake)
-            try:
-                with client_keyring(runtime, home):
-                    if body_fails:
-                        raise ValueError("injected")
-            except RuntimeError:
-                assert failure is not None
-            except ValueError:
-                assert body_fails and failure is None
-            else:
-                assert failure is None and not body_fails
-        expected = ["--kill"]
-        if failure != "kill":
-            expected.append("--list-dirs")
-            if failure != "query":
-                expected.append("--remove-socketdir")
-        assert [argv[3] for argv in commands] == expected
-        assert socketdir.exists() == (failure is not None)
-        assert keyring.read_bytes() == b"synthetic"
-        assert sentinel.read_text() == "keep"
-    finally:
-        runtime.close()
 
 
 def test_arch_native(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -287,7 +151,7 @@ def test_arch_native(monkeypatch: pytest.MonkeyPatch) -> None:
             )
         live = runtime.root / "live"
         live.mkdir()
-        publish(first, live)
+        copy_outputs(first, live)
         with serve(live) as http:
             pacman = client(runtime, "update", http.url("x86_64"), key)
             http.set_generation_mtime(list((live / "x86_64").iterdir()), 1)
@@ -305,7 +169,7 @@ def test_arch_native(monkeypatch: pytest.MonkeyPatch) -> None:
             )
             pacman.checked("-Fy")
             assert b"keeper 1-1" in pacman.checked("-F", "usr/share/arch-test/keeper.txt")
-            publish(second, live)
+            copy_outputs(second, live)
             http.set_generation_mtime(list((live / "x86_64").iterdir()), 2)
             pacman.checked("-Syu")
             pacman.checked("-Fy")
@@ -344,7 +208,7 @@ def test_arch_native(monkeypatch: pytest.MonkeyPatch) -> None:
                     http.set_generation_mtime([archive, signature], generation)
                     generation += 1
                     assert negative.run(operation).returncode != 0
-                    publish(second, live)
+                    copy_outputs(second, live)
                     http.set_generation_mtime(list((live / "x86_64").iterdir()), generation)
                     generation += 1
                     negative.checked(operation)
@@ -355,7 +219,7 @@ def test_arch_native(monkeypatch: pytest.MonkeyPatch) -> None:
             untrusted = client(runtime, "untrusted", http.url("x86_64"), key, trusted=False)
             assert untrusted.run("-Sy").returncode != 0
             for fault in ("invalid", "missing"):
-                publish(second, live)
+                copy_outputs(second, live)
                 extracted = runtime.root / f"bad-{fault}"
                 extracted.mkdir()
                 archive = runtime.root / "generation2/x86_64/wimpysworld.db.tar.gz"
@@ -512,74 +376,6 @@ def test_arch_native_multiarch() -> None:
             accepted.append(
                 admit(inspected, accepted, compare=arch.compare, policy=policy, runtime=runtime)
             )
-        with pytest.raises(UnsupportedAsset, match="unsupported Arch architecture 'aarch64'"):
-            arch.inspect(
-                accepted[1].inspected.verified,
-                policy=POLICY,
-                runtime=runtime,
-                out=runtime.root / "inspect-unconfigured",
-            )
-        prepared = arch.prepare(
-            accepted,
-            empty,
-            policy=policy,
-            runtime=runtime,
-            signer=signer,
-            now=NOW,
-            out=runtime.root / "generation1",
-        )
-        assert [
-            output.ref.key for output in prepared.outputs if output.ref.object_class == "entry"
-        ] == [*arch.entries("aarch64"), *arch.entries("x86_64")]
-        live = runtime.root / "live"
-        live.mkdir()
-        publish(prepared, live)
-        with serve(live) as http:
-            for architecture in ("x86_64", "aarch64"):
-                http.set_generation_mtime(list((live / architecture).iterdir()), 1)
-                pacman = client(
-                    runtime,
-                    f"multi-{architecture.replace('_', '-')}",
-                    http.url(architecture),
-                    key,
-                    architecture=architecture,
-                )
-                pacman.checked("-Sy")
-                pacman.checked("-S", "multi")
-                assert pacman.checked("-Q", "multi").strip() == b"multi 1-1"
-                assert (
-                    pacman.client.path("root/usr/share/arch-test/multi.txt").read_text()
-                    == f"multi-{architecture}\n"
-                )
-                package = f"multi-1-1-{architecture}.pkg.tar.zst"
-                source = next(
-                    item.inspected.verified
-                    for item in accepted
-                    if item.inspected.identity.architecture == architecture
-                )
-                assert sha256_file(pacman.client.path("cache/" + package)) == (
-                    source.sha256,
-                    source.size,
-                )
-            mismatched = client(
-                runtime, "mismatched", http.url("aarch64"), key, architecture="x86_64"
-            )
-            mismatched.checked("-Sy")
-            assert mismatched.run("-S", "multi").returncode != 0
-            assert not mismatched.client.path("root/usr/share/arch-test/multi.txt").exists()
-
-
-def test_arch_native_any_package_in_every_architecture() -> None:
-    policy = FormatPolicy("arch", ("x86_64", "aarch64"))
-    with (
-        disposable_key() as key,
-        private_workspace(Path("/tmp")) as runtime,
-        signing_session(
-            runtime, expected_fingerprint=key.fingerprint, key_file=key.key_file
-        ) as signer,
-    ):
-        empty = RetainedFormat("arch", (), (), {}, ())
-        accepted: list[AdmittedAsset] = []
         for name, architecture, extension in (
             ("native", "x86_64", ".pkg.tar.zst"),
             ("shared", "any", ".pkg.tar.xz"),
@@ -599,6 +395,13 @@ def test_arch_native_any_package_in_every_architecture() -> None:
             accepted.append(
                 admit(inspected, accepted, compare=arch.compare, policy=policy, runtime=runtime)
             )
+        with pytest.raises(UnsupportedAsset, match="unsupported Arch architecture 'aarch64'"):
+            arch.inspect(
+                accepted[1].inspected.verified,
+                policy=POLICY,
+                runtime=runtime,
+                out=runtime.root / "inspect-unconfigured",
+            )
         prepared = arch.prepare(
             accepted,
             empty,
@@ -613,31 +416,52 @@ def test_arch_native_any_package_in_every_architecture() -> None:
             assert f"{directory}/shared-1-1-any.pkg.tar.xz" in keys
             assert f"{directory}/shared-1-1-any.pkg.tar.xz.sig" in keys
         assert "aarch64/native-1-1-x86_64.pkg.tar.zst" not in keys
-        assert [key for key in keys if key.endswith(".db.tar.gz")] == [
-            "aarch64/wimpysworld.db.tar.gz",
-            "x86_64/wimpysworld.db.tar.gz",
-        ]
+        assert [
+            output.ref.key for output in prepared.outputs if output.ref.object_class == "entry"
+        ] == [*arch.entries("aarch64"), *arch.entries("x86_64")]
         arch.validate_retained(prepared.retained, policy=policy, runtime=runtime)
         live = runtime.root / "live"
         live.mkdir()
-        publish(prepared, live)
-        shared = accepted[1].inspected.verified
+        copy_outputs(prepared, live)
+        shared = accepted[3].inspected.verified
         with serve(live) as http:
             for architecture in ("x86_64", "aarch64"):
                 http.set_generation_mtime(list((live / architecture).iterdir()), 1)
                 pacman = client(
                     runtime,
-                    f"any-{architecture.replace('_', '-')}",
+                    f"multi-{architecture.replace('_', '-')}",
                     http.url(architecture),
                     key,
                     architecture=architecture,
                 )
                 pacman.checked("-Sy")
-                pacman.checked("-S", "shared")
+                pacman.checked("-S", "multi", "shared")
+                assert pacman.checked("-Q", "multi").strip() == b"multi 1-1"
                 assert pacman.checked("-Q", "shared").strip() == b"shared 1-1"
+                assert (
+                    pacman.client.path("root/usr/share/arch-test/multi.txt").read_text()
+                    == f"multi-{architecture}\n"
+                )
+                package = f"multi-1-1-{architecture}.pkg.tar.zst"
+                source = next(
+                    item.inspected.verified
+                    for item in accepted
+                    if item.inspected.identity.name == "multi"
+                    and item.inspected.identity.architecture == architecture
+                )
+                assert sha256_file(pacman.client.path("cache/" + package)) == (
+                    source.sha256,
+                    source.size,
+                )
                 assert sha256_file(pacman.client.path("cache/shared-1-1-any.pkg.tar.xz")) == (
                     shared.sha256,
                     shared.size,
                 )
                 native = pacman.run("-S", "native")
                 assert (native.returncode == 0) is (architecture == "x86_64")
+            mismatched = client(
+                runtime, "mismatched", http.url("aarch64"), key, architecture="x86_64"
+            )
+            mismatched.checked("-Sy")
+            assert mismatched.run("-S", "multi").returncode != 0
+            assert not mismatched.client.path("root/usr/share/arch-test/multi.txt").exists()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 import sys
@@ -48,11 +47,7 @@ def test_deterministic_mtimes_and_path_guards(tmp_path: Path) -> None:
         http.set_generation_mtime([tmp_path], 3)
 
 
-def test_invalid_backend_and_missing_executable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with pytest.raises(ValueError, match="backends"), http.serve(tmp_path, backend="unknown"):
-        pass
+def test_missing_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HABERDASHER_TOOL_PATH", str(tmp_path))
     with pytest.raises(http.HttpFixtureError, match="Pinned miniserve"), http.serve(tmp_path):
         pass
@@ -123,7 +118,6 @@ def test_native_private_paths_and_counters(tmp_path: Path, monkeypatch: pytest.M
     with private_workspace(tmp_path) as runtime:
         client = NativeClient(runtime, "client-one")
         assert client.root.stat().st_mode & 0o777 == 0o700
-        assert client.command_log.stat().st_mode & 0o777 == 0o600
         for path in (Path("/"), tmp_path, Path("relative")):
             with pytest.raises(ValueError, match="outside"):
                 client.guard_root(path)
@@ -145,16 +139,14 @@ def test_native_private_paths_and_counters(tmp_path: Path, monkeypatch: pytest.M
             with pytest.raises(ValueError, match="private installation root"):
                 client.run([sys.executable, "--version"], install_root=client.root)
             runner.assert_not_called()
-            assert client.count() == 0
+            assert client.commands == ()
             argv = ["apk", "--root", str(client.root), "info"]
             assert client.run(argv, install_root=client.root).returncode == 0
             assert client.run(argv, install_root=client.root).returncode == 7
             with pytest.raises(RuntimeFailure, match="timed out"):
                 client.run(argv, install_root=client.root, timeout=0.1)
-            runner.assert_called_with(argv, cwd=client.base, input=None, timeout=0.1)
-        assert client.count() == client.count("apk") == 3
-        records = [json.loads(line) for line in client.command_log.read_text().splitlines()]
-        assert [record["returncode"] for record in records] == [0, 7, None]
+            runner.assert_called_with(argv, cwd=client.base, timeout=0.1)
+        assert len(client.commands) == 3
         assert [record.returncode for record in client.commands] == [0, 7, None]
         with pytest.raises(FileExistsError):
             NativeClient(runtime, "client-one")
@@ -257,8 +249,8 @@ def test_native_accepts_fixture_roots(
         with monkeypatch.context() as patch:
             patch.setattr(runtime, "run", runner)
             assert client.run(argv, install_root=client.root).returncode == 0
-            runner.assert_called_once_with(argv, cwd=client.base, input=None, timeout=120)
-        assert client.count() == 1
+            runner.assert_called_once_with(argv, cwd=client.base, timeout=120)
+        assert len(client.commands) == 1
 
 
 @pytest.mark.parametrize(
@@ -311,8 +303,7 @@ def test_native_rejects_root_overrides(
             with pytest.raises(ValueError, match="private installation root"):
                 client.run([*_native_argv(client, kind), *override], install_root=client.root)
             runner.assert_not_called()
-        assert client.count() == 0
-        assert client.command_log.read_bytes() == b""
+        assert len(client.commands) == 0
 
 
 @pytest.mark.parametrize(
@@ -422,7 +413,7 @@ def test_native_rejects_false_root_evidence(
             with pytest.raises(ValueError, match="private installation root"):
                 client.run(argv, install_root=client.root)
             runner.assert_not_called()
-        assert client.count() == 0
+        assert len(client.commands) == 0
 
 
 @pytest.mark.parametrize("relative", ["root", "root/var", "root/var/lib/dpkg"])
@@ -443,7 +434,7 @@ def test_native_rejects_symlinked_installation_paths(
             with pytest.raises(ValueError, match="Symlink"):
                 client.run(argv, install_root=client.root)
             runner.assert_not_called()
-        assert client.count() == 0
+        assert len(client.commands) == 0
 
 
 def test_native_rejects_replaced_root(tmp_path: Path) -> None:

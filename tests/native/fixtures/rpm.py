@@ -13,6 +13,7 @@ from haberdasher import site
 from haberdasher.core import PreparedFormat, SourceAsset, VerifiedAsset, sha256_file
 from haberdasher.runtime import Runtime
 from haberdasher.signing import SigningSession
+from tests.native.fixtures import copy_outputs
 from tests.support.http import HttpFixture
 from tests.support.native import NativeClient
 
@@ -132,14 +133,7 @@ def upstream_sign(runtime: Runtime, asset: VerifiedAsset, signer: SigningSession
 
 
 def publish(prepared: PreparedFormat, root: Path, server: HttpFixture, generation: int) -> None:
-    paths: list[Path] = []
-    for output in prepared.outputs:
-        target = root / output.ref.key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, target)
-        assert sha256_file(target) == (output.ref.sha256, output.ref.size)
-        paths.append(target)
-    server.set_generation_mtime(paths, generation)
+    server.set_generation_mtime(copy_outputs(prepared, root), generation)
 
 
 class DnfClient:
