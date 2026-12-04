@@ -22,6 +22,7 @@ with pkgs;
   awscli2
   miniserve
   git
+  opentofu
 ]
 ++ lib.optionals stdenv.hostPlatform.isLinux [
   apt

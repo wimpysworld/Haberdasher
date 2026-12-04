@@ -84,7 +84,7 @@ Done:
 - [x] Production signing: `just publish` matched the production key to `PRODUCTION_FINGERPRINT` and signed all five formats.
 - [x] Real inputs: the latest Tailor and Sidra releases published to all five repositories.
 - [x] Live APT metadata: `dists/stable/InRelease` has a `Date` and no `Valid-Until`, and the APT inventory has no expiry.
-- [x] Domain activation: each custom domain is attached to its bucket, with SSL and ownership `active` and `r2.dev` access off.
+- [x] Domain activation: each custom domain is attached to its bucket, with SSL and ownership `active` and `r2.dev` access off. [`cloudflare/README.md`](../cloudflare/README.md) describes how the buckets, domains, and rules are provisioned.
 - [x] Native signature checks on pinned Nix clients for all five formats, over loopback HTTP.
 - [x] Latest-release discovery, checksum verification, and cosign verification against recorded GitHub responses.
 - [x] Bucket locks, `just unlock`, and a full rerun after an interruption before or after any entry write, on local storage.
