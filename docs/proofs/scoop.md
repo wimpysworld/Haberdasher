@@ -26,7 +26,7 @@ Versions come from the release tag without a leading `v`. The bucket is unsigned
 
 - Publishes `64bit` and `arm64` bare executables plus a zipped portable executable while rejecting an NSIS installer executable.
 - Confirms unchanged reruns write nothing, `git ls-remote` and `git clone` fetch `wimpysworld/bucket.git` over dumb HTTP, and each `bucket/<name>.json` manifest holds the expected `version`, `description`, `homepage`, `license`, `architecture`, `url`, `hash`, and `bin` fields.
-- Publishes a second release tag and confirms `git pull --ff-only` updates the manifest while retaining earlier mirrored files.
+- Publishes a second release tag and confirms `git pull --ff-only` advances the bucket history and updates the manifest to `1.1.0`.
 
 ## Limits
 
