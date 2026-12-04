@@ -297,10 +297,6 @@ def _catalogue(info: Path) -> Path:
     return safe_path(info, str(files[0].relative_to(info)))
 
 
-def _appstream(info: Path, ref: str, runtime: Runtime) -> str:
-    return _version(_catalogue(info), ref, runtime)
-
-
 def inspect(
     asset: VerifiedAsset, *, policy: FormatPolicy, runtime: Runtime, out: Path
 ) -> InspectedAsset:
@@ -346,7 +342,7 @@ def inspect(
         if safe_path(tree, "metadata").read_text() != bundle.get("metadata"):
             raise FlatpakFailure("Commit metadata and payload differ")
         info = safe_path(tree, _APP_PATHS[1].lstrip("/"))
-        version = _appstream(info, ref, runtime)
+        version = _version(_catalogue(info), ref, runtime)
         summary = _untranslated(_catalogue(info), ref, "summary")
     # Preparation replaces any upstream signature with the publisher signature.
     signed = bool(data.pop("signatures", None))
@@ -492,7 +488,7 @@ def _validate_repo(
                 _checkout(runtime, repo, commit, tree)
             else:
                 _check_metadata(_metadata(runtime, repo, commit), ref)
-                version = _appstream(_app_info(runtime, repo, commit, tree), ref, runtime)
+                version = _version(_catalogue(_app_info(runtime, repo, commit, tree)), ref, runtime)
                 if version != next(
                     identity.version
                     for identity in retained.active_identities
@@ -526,7 +522,6 @@ def validate_retained(retained: RetainedFormat, *, policy: FormatPolicy, runtime
     ):
         raise FlatpakFailure("Retained object closure is incomplete")
     for key, ref in objects.items():
-        _classify(key)
         if (
             key in files
             and key not in stale

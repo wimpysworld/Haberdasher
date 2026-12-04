@@ -80,16 +80,13 @@ def _filename(identity: NativeIdentity, suffix: str = ".pkg.tar.zst") -> str:
     return f"{identity.name}-{identity.version}-{identity.architecture}{suffix}"
 
 
-def _suffix(inspected: InspectedAsset) -> str:
+def _suffix(filename: str) -> str:
     """Keep the upstream compression suffix, because pacman reads the file name from the index."""
-    return next(
-        (suffix for suffix in SUFFIXES if inspected.verified.source.filename.endswith(suffix)),
-        SUFFIXES[0],
-    )
+    return next((suffix for suffix in SUFFIXES if filename.endswith(suffix)), SUFFIXES[0])
 
 
 def _name(inspected: InspectedAsset) -> str:
-    return _filename(inspected.identity, _suffix(inspected))
+    return _filename(inspected.identity, _suffix(inspected.verified.source.filename))
 
 
 def _slots(architecture: str, policy: FormatPolicy) -> tuple[str, ...]:
@@ -214,8 +211,7 @@ def inspect(
             f"{asset.source.filename}: unsupported Arch architecture {architectures[0]!r}"
         )
     identity = NativeIdentity("arch", identity_fields[0], architectures[0], identity_fields[1])
-    suffix = next((item for item in SUFFIXES if asset.source.filename.endswith(item)), SUFFIXES[0])
-    package = safe_path(out, _filename(identity, suffix))
+    package = safe_path(out, _filename(identity, _suffix(asset.source.filename)))
     shutil.copyfile(asset.local_path, package)
     _run(runtime, ["repo-add", str(out / f"{REPOSITORY}.db.tar.gz"), str(package)], cwd=out)
     records = _archives(out)
@@ -293,7 +289,6 @@ def _heads(
     heads: dict[tuple[str, str], AdmittedAsset] = {}
     for item in history:
         identity = item.inspected.identity
-        _filename(identity)
         slot = identity.architecture, identity.name
         previous = heads.get(slot)
         if previous is None or compare(identity, previous.inspected.identity, runtime=runtime) == 1:

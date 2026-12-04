@@ -13,6 +13,7 @@ from haberdasher.core import (
     AdmittedAsset,
     InspectedAsset,
     JSONValue,
+    NativeIdentity,
     ObjectRef,
     OutputObject,
     PreparedFormat,
@@ -54,6 +55,16 @@ def valid(tool: str, release: str) -> bool:
 def check(asset: VerifiedAsset) -> None:
     if sha256_file(asset.local_path) != (asset.sha256, asset.size):
         raise MirrorFailure("Missing or changed input asset")
+
+
+def compare(left: NativeIdentity, right: NativeIdentity, *, runtime: Runtime) -> int | None:
+    same = (left.format, left.name, left.architecture, left.version) == (
+        right.format,
+        right.name,
+        right.architecture,
+        right.version,
+    )
+    return 0 if same else None
 
 
 def key(item: InspectedAsset) -> str:

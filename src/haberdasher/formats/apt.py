@@ -47,6 +47,7 @@ from haberdasher.signing import SigningSession
 SUITE = "stable"
 COMPONENT = "main"
 ORIGIN = "Wimpy's World"
+_ENTRIES = (f"dists/{SUITE}/Release", f"dists/{SUITE}/Release.gpg", f"dists/{SUITE}/InRelease")
 
 
 class AptFailure(ValueError):
@@ -242,18 +243,13 @@ def _refs(retained: RetainedFormat) -> dict[str, ObjectRef]:
     return refs
 
 
-def _entries() -> tuple[str, str, str]:
-    prefix = f"dists/{SUITE}/"
-    return prefix + "Release", prefix + "Release.gpg", prefix + "InRelease"
-
-
 def _byhash(key: str, sha256: str) -> str:
     return key.rsplit("/", 1)[0] + "/by-hash/SHA256/" + sha256
 
 
 def _verify_release(retained: RetainedFormat, policy: FormatPolicy) -> None:
     files = _strings(retained.metadata.get("files"), "restored metadata files")
-    release = _fields(Path(files[_entries()[0]]).read_text())
+    release = _fields(Path(files[_ENTRIES[0]]).read_text())
     if any(
         release.get(key) != value
         for key, value in {
@@ -310,7 +306,6 @@ def validate_retained(retained: RetainedFormat, *, policy: FormatPolicy, runtime
     ) != len(identities):
         raise AptFailure("Incomplete or duplicate active APT history")
     for asset in retained.accepted_history:
-        _record(asset, policy)
         verified = asset.inspected.verified
         ref = refs.get(_pool_key(_fields(_record(asset, policy))))
         if ref is None or (ref.sha256, ref.size, ref.object_class) != (
@@ -336,7 +331,7 @@ def validate_retained(retained: RetainedFormat, *, policy: FormatPolicy, runtime
             if order(left, right) == 0:
                 raise AptFailure("Duplicate retained Debian identity")
     indexes = _indexes(retained.accepted_history, policy)
-    if set(files) != set(indexes) | set(_entries()):
+    if set(files) != set(indexes) | set(_ENTRIES):
         raise AptFailure("Incomplete restored APT metadata")
     for key, filename in files.items():
         ref = refs.get(key)
@@ -356,7 +351,7 @@ def validate_retained(retained: RetainedFormat, *, policy: FormatPolicy, runtime
             or (hashed.sha256, hashed.size, hashed.object_class) != (sha, len(data), "dependency")
         ):
             raise AptFailure("Retained indexes or by-hash references are incomplete")
-    if not stale & set(_entries()):
+    if not stale & set(_ENTRIES):
         _verify_release(retained, policy)
         _verify_signatures(retained, runtime=runtime)
 
@@ -471,7 +466,7 @@ def prepare(
         output(hashed, hashed_path, "dependency")
     for key in indexes:
         output(key, safe_path(out, key), "entry")
-    release_key, detached_key, clear_key = _entries()
+    release_key, detached_key, clear_key = _ENTRIES
     release_path = safe_path(out, release_key)
     release_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     options = {
@@ -552,7 +547,6 @@ def validate_prepared(prepared: PreparedFormat, *, policy: FormatPolicy, runtime
         return
     refs = _refs(prepared.retained)
     previous_rank = -1
-    entries = _entries()
     for output in prepared.outputs:
         if refs.get(output.ref.key) != output.ref or sha256_file(output.local_path) != (
             output.ref.sha256,
@@ -564,8 +558,8 @@ def validate_prepared(prepared: PreparedFormat, *, policy: FormatPolicy, runtime
             if output.ref.object_class == "package"
             else 1
             if output.ref.object_class == "dependency"
-            else 3 + entries.index(output.ref.key)
-            if output.ref.key in entries
+            else 3 + _ENTRIES.index(output.ref.key)
+            if output.ref.key in _ENTRIES
             else 2
         )
         if rank < previous_rank:
@@ -576,11 +570,10 @@ def validate_prepared(prepared: PreparedFormat, *, policy: FormatPolicy, runtime
 def _verify_signatures(retained: RetainedFormat, *, runtime: Runtime) -> None:
     metadata = retained.metadata
     files = _strings(metadata.get("files"), "restored metadata files")
-    entries = _entries()
     with tempfile.TemporaryDirectory(prefix="apt-verify-", dir=runtime.root / "tmp") as directory:
         extracted = Path(directory) / "Release"
-        for key in (entries[1], entries[2]):
-            clear = key == entries[2]
+        for key in (_ENTRIES[1], _ENTRIES[2]):
+            clear = key == _ENTRIES[2]
             status = _run(
                 runtime,
                 [
@@ -593,7 +586,7 @@ def _verify_signatures(retained: RetainedFormat, *, runtime: Runtime) -> None:
                     "1",
                     *(["--output", str(extracted)] if clear else []),
                     files[key],
-                    *([] if clear else [files[entries[0]]]),
+                    *([] if clear else [files[_ENTRIES[0]]]),
                 ],
             )
             signatures = [
@@ -610,5 +603,5 @@ def _verify_signatures(retained: RetainedFormat, *, runtime: Runtime) -> None:
                 or signatures[0][11] != fingerprint
             ):
                 raise AptFailure("Release signature does not use the scoped SHA256 primary")
-        if extracted.read_bytes() != Path(files[entries[0]]).read_bytes():
+        if extracted.read_bytes() != Path(files[_ENTRIES[0]]).read_bytes():
             raise AptFailure("InRelease differs from detached Release")

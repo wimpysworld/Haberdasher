@@ -102,20 +102,16 @@ class Package:
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
-def _run(runtime: Runtime, argv: Sequence[str], *, timeout: float = 600) -> bytes:
-    result = runtime.run(argv, timeout=timeout)
-    if result.returncode:
-        detail = result.stderr.decode(errors="replace").strip()
-        raise NixFailure(f"Native Nix command failed ({argv[0]}): {detail}")
-    return result.stdout
-
-
 def _command(*args: str) -> list[str]:
     return ["nix", "--extra-experimental-features", "nix-command flakes", *args]
 
 
-def _nix(runtime: Runtime, *args: str, timeout: float = 600) -> bytes:
-    return _run(runtime, _command(*args), timeout=timeout)
+def _nix(runtime: Runtime, *args: str) -> bytes:
+    result = runtime.run(_command(*args), timeout=600)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise NixFailure(f"Native Nix command failed (nix): {detail}")
+    return result.stdout
 
 
 def _string(value: JSONValue, label: str = "metadata value") -> str:
@@ -206,11 +202,6 @@ def flake_references(retained: RetainedFormat) -> dict[str, str]:
     return result
 
 
-def release_version(tag: str) -> str:
-    """The package version: the release tag without a leading v, as for Homebrew and Scoop."""
-    return tag.removeprefix("v")
-
-
 def host_system(runtime: Runtime) -> str:
     """The Nix system that this publisher builds natively."""
     raw = _nix(runtime, "eval", "--raw", "--impure", "--expr", "builtins.currentSystem")
@@ -232,13 +223,9 @@ def published(retained: RetainedFormat) -> list[Package]:
     return result
 
 
-def _legacy(retained: RetainedFormat) -> bool:
-    return bool(retained.accepted_history) or "head" in retained.metadata
-
-
 def current(retained: RetainedFormat) -> RetainedFormat:
     """Drop the history and Git objects of the generated flake repository, and keep the cache."""
-    if not _legacy(retained):
+    if not retained.accepted_history and "head" not in retained.metadata:
         return retained
     keep = {"public_key", "fingerprint", "etags"}
     metadata: dict[str, JSONValue] = {
@@ -311,7 +298,7 @@ def pending(
                         flake,
                         attribute,
                         _string(info.get("name"), "package name"),
-                        release_version(tag),
+                        tag.removeprefix("v"),
                         system,
                         _string(info.get("path"), "store path"),
                         " ".join(str(info.get("description") or "").split()),
