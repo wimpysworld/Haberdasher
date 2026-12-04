@@ -1,6 +1,8 @@
 # Haberdasher
 
-Haberdasher is Martin Wimpress's personal publisher. It takes the prebuilt packages from the GitHub "Latest" release of each listed repository that Martin controls and publishes them as signed APT, RPM, Arch, Alpine, and Flatpak repositories, plus a Homebrew tap and a Scoop bucket, on Cloudflare R2. It also builds the packages of each project's own Nix flake at the release tag into a signed Nix binary cache. Apart from that cache, it is not a package builder.
+I built Haberdasher to publish my own software. It takes prebuilt packages from the GitHub "Latest" release of each repository I list and publishes them into signed APT, RPM, Arch, Alpine, and Flatpak repositories, plus a Homebrew tap and a Scoop bucket, on Cloudflare R2. It also builds each project's own Nix flake at the release tag into a signed Nix binary cache. Apart from that cache, it is not a package builder.
+
+This is a personal tool written for my own setup, not a general-purpose product. I will not cut releases for it, and I do not plan to support other setups or add options for outside use. Bucket names, domains, and workflows are wired directly to `wimpys.world`. The source is public under the [Blue Oak Model License 1.0.0](LICENSE), so if anything here is useful to you, feel free to read it, borrow from it, or fork and adapt it for yourself.
 
 ## Use
 
@@ -49,7 +51,7 @@ Each bucket holds a public `haberdasher.json` inventory of the packages in it. A
 | Scoop | `scoop.wimpys.world` | `haberdasher-scoop` |
 | Nix | `nix.wimpys.world` | `haberdasher-nix` |
 
-The Homebrew tap and the Scoop bucket are not signed. They rely on HTTPS and on the `sha256` in each cask or the `hash` in each manifest. Nix signs binary cache `.narinfo` metadata with a deterministic `nix.wimpys.world-1` Ed25519 key derived from the Haberdasher RSA4096 primary key.
+The Homebrew tap and the Scoop bucket are not signed. They rely on HTTPS and on the `sha256` in each formula or cask, or the `hash` in each manifest. Nix signs binary cache `.narinfo` metadata with a deterministic `nix.wimpys.world-1` Ed25519 key derived from the Haberdasher RSA4096 primary key.
 
 [Client setup](docs/clients.md) shows how to trust the key and add each repository.
 
@@ -67,7 +69,7 @@ Local runs take the Cloudflare values from SOPS. GitHub Secrets use the same nam
 
 The RSA4096 key signs every signed format except Nix, which uses the Ed25519 key derived from it. Never commit a credential or a private key.
 
-The [publish workflow](.github/workflows/publish.yml) is a manual run with no schedule. It runs when the repository variable `HD_PUBLISH_ENABLED` is `true`, the ref is the default branch, and the `publisher` environment allows it. One concurrency group serialises its runs.
+The [publish workflow](.github/workflows/publish.yml) runs on a six-hour schedule and on manual dispatch when the repository variable `HD_PUBLISH_ENABLED` is `true`, the ref is the default branch, and the `publisher` environment allows it. One concurrency group serialises its runs.
 
 ## Development
 
@@ -89,6 +91,6 @@ Haberdasher needs Python 3.14 or later and PyYAML with the LibYAML `CSafeLoader`
 - [Validation](docs/validation.md): checks and evidence
 - [Proof guides](docs/proofs/README.md): evidence for each format
 
-## Contributing
+## Licence
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Use the Just recipes for changes.
+Haberdasher is licensed under the [Blue Oak Model License 1.0.0](LICENSE). Because this is a personal tool, GitHub issues are disabled and I am not taking general-purpose feature requests. Use the Just recipes above for local changes, and see [CONTRIBUTING.md](CONTRIBUTING.md) for repository conventions.
