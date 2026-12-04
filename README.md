@@ -86,7 +86,7 @@ just lint
 
 Haberdasher needs Python 3.14 or later and PyYAML with the LibYAML `CSafeLoader`.
 
-`just proof` runs the native test suite against disposable keys and loopback servers. `just proof apt` runs the native tests for one format. The tests need an `x86_64-linux` Nix shell.
+`just proof` runs the native test suite against disposable keys and loopback servers. `just proof apt` runs the native tests for one format. The `just proof` suite needs an `x86_64-linux` Nix shell. On macOS, `tests/native/test_brew_macos.py` runs native Homebrew acceptance against host `brew`.
 
 - [Validation](docs/validation.md): checks and evidence
 - [Proof guides](docs/proofs/README.md): evidence for each format
