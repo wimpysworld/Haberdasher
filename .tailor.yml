@@ -1,4 +1,4 @@
-# Refitted by tailor on 2026-11-08
+# Refitted by tailor on 2026-12-04
 license: BlueOak-1.0.0
 
 languages:
@@ -163,6 +163,33 @@ pages:
   # links:
   #   website: https://example.com
   #   email: hello@example.com
+
+# Social assets are opt-in. Omission or enabled: false leaves social assets unmanaged.
+social:
+  enabled: true
+  theme: dark
+  accent: "#F0CB78"
+  background: "#182E26"
+  og:
+    output: pages/og.png
+    include_preview: false
+  readme:
+    header: true
+    preferred_links: []
+    community: none
+    packages: []
+    demo: false
+    stats: false
+    star_history:
+      enabled: false
+      min_stars: 25
+      min_days: 30
+    sponsors: auto
+    contributors: false
+    footer: true
+  live:
+    branch: social-assets
+    schedule: "0 4 * * *"
 
 labels:
   - name: bug
