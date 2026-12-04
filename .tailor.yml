@@ -247,7 +247,7 @@ swatches:
     alteration: always
 
   - path: CONTRIBUTING.md
-    alteration: always
+    alteration: never
 
   - path: SUPPORT.md
     alteration: always
