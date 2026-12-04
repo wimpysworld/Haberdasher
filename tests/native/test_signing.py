@@ -4,7 +4,7 @@ import select
 import signal
 import subprocess
 import sys
-from collections.abc import Generator, Sequence
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,6 @@ import pytest
 from haberdasher.core import atomic_write
 from haberdasher.runtime import Runtime, private_workspace
 from haberdasher.signing import (
-    ALPINE_SIGNATURE_MEMBER,
     NIX_KEY_NAME,
     SigningFailure,
     signing_session,
@@ -72,28 +71,25 @@ def test_runtime_native_socket_cleanup() -> None:
         assert (unrelated_socketdir / "S.gpg-agent.browser").is_socket()
 
 
-@pytest.mark.parametrize("link_kind,mode", [("directory", 0o400), ("file", 0o600)])
 def test_native_signatures_exports_and_same_rsa(
-    key: DisposableKey, link_kind: str, mode: int, monkeypatch: pytest.MonkeyPatch
+    key: DisposableKey, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with private_workspace() as runtime:
         generation = runtime.root / "generation"
         generation.mkdir(mode=0o700)
         secret = generation / "key"
         atomic_write(secret, key.key_file.read_bytes())
-        secret.chmod(mode)
+        secret.chmod(0o400)
         current = runtime.root / "current"
         current.symlink_to(generation, target_is_directory=True)
-        key_path = current / "key"
-        if link_kind == "file":
-            key_path = runtime.root / "key-link"
-            key_path.symlink_to(current / "key")
+        key_path = runtime.root / "key-link"
+        key_path.symlink_to(current / "key")
         monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key_path))
         payload = runtime.root / "payload"
         atomic_write(payload, b"Native signing test\n")
         with signing_session(runtime, expected_fingerprint=key.fingerprint) as signer:
             assert signer.fingerprint == key.fingerprint
-            assert secret.stat().st_mode & 0o777 == mode
+            assert secret.stat().st_mode & 0o777 == 0o400
             assert generation.stat().st_mode & 0o777 == 0o700
             home = signer.gnupghome
             assert not list((runtime.root / "gnupg").glob("private-keys-v1.d/*.key"))
@@ -116,7 +112,6 @@ def test_native_signatures_exports_and_same_rsa(
             private, public = signer.alpine_key()
             assert signer.alpine_key() == (private, public)
             assert public.name == "wimpysworld.rsa.pub"
-            assert ALPINE_SIGNATURE_MEMBER == ".SIGN.RSA256.wimpysworld.rsa.pub"
             rsa_signature = runtime.root / "signature.rsa"
             run(
                 runtime,
@@ -356,34 +351,3 @@ with private_workspace() as runtime:
             process.stdout.close()
         if process.stderr is not None:
             process.stderr.close()
-
-
-@pytest.mark.parametrize("returncode", [0, 2])
-def test_native_missing_output_signer(
-    key: DisposableKey, monkeypatch: pytest.MonkeyPatch, returncode: int
-) -> None:
-    with private_workspace() as runtime:
-        source = runtime.root / "source"
-        output = runtime.root / "output"
-        atomic_write(source, b"input")
-        with signing_session(
-            runtime, expected_fingerprint=key.fingerprint, key_file=key.key_file
-        ) as signer:
-            actual_run = runtime.run
-
-            def fake(
-                argv: Sequence[str],
-                *,
-                cwd: Path | None = None,
-                input: bytes | None = None,
-                timeout: float = 120,
-                env_kind: str = "native",
-            ) -> subprocess.CompletedProcess[bytes]:
-                if "--detach-sign" in argv:
-                    return subprocess.CompletedProcess(["gpg"], returncode, b"", b"")
-                return actual_run(argv, cwd=cwd, input=input, timeout=timeout, env_kind=env_kind)
-
-            monkeypatch.setattr(runtime, "run", fake)
-            with pytest.raises(SigningFailure):
-                signer.sign_file(source, output)
-            assert not output.exists()

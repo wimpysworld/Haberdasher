@@ -323,43 +323,51 @@ def test_rpm_adapter_http_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
         second_package.local_path.write_bytes(b"changed prepared bytes")
         with pytest.raises(rpm.RpmFailure, match="Prepared"):
             rpm.validate_prepared(second, policy=POLICY, runtime=runtime)
+        before_fail = canonical_json(empty)
 
+        def fail(source: Path, output: Path, *, clear: bool = False, armour: bool = True) -> None:
+            raise SigningFailure("injected signer failure")
 
-def test_signer_failure_does_not_produce_prepared_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    with (
-        disposable_key() as key,
-        private_workspace() as runtime,
-        signing_session(
-            runtime, expected_fingerprint=key.fingerprint, key_file=key.key_file
-        ) as signer,
-    ):
-        asset = build(runtime, "hd-proof-data", "1", "dependency-v1")
-        accepted = admit(
-            rpm.inspect(asset, policy=POLICY, runtime=runtime, out=runtime.root),
+        with monkeypatch.context() as patch:
+            patch.setattr(signer, "sign_file", fail)
+            with pytest.raises(SigningFailure):
+                rpm.prepare(
+                    [accepted],
+                    empty,
+                    policy=POLICY,
+                    runtime=runtime,
+                    signer=signer,
+                    now=NOW,
+                    out=runtime.root / "failed-signer",
+                )
+        assert canonical_json(empty) == before_fail
+        assert sha256_file(update.local_path) == (update.sha256, update.size)
+        other_source = build(runtime, "hd-proof-app", "2", "conflicting-payload", epoch=1, number=5)
+        other_source = replace(
+            other_source, source=replace(other_source.source, repository="example/other")
+        )
+        other_accepted = admit(
+            rpm.inspect(other_source, policy=POLICY, runtime=runtime, out=runtime.root / "other"),
             (),
             compare=rpm.compare,
             policy=POLICY,
             runtime=runtime,
         )
-        empty = RetainedFormat("rpm", (), (), {}, ())
-        before = canonical_json(empty)
-
-        def fail(source: Path, output: Path, *, clear: bool = False, armour: bool = True) -> None:
-            raise SigningFailure("injected signer failure")
-
-        monkeypatch.setattr(signer, "sign_file", fail)
-        with pytest.raises(SigningFailure):
+        with pytest.raises(rpm.RpmFailure) as error:
             rpm.prepare(
-                [accepted],
+                [accepted, other_accepted],
                 empty,
                 policy=POLICY,
                 runtime=runtime,
                 signer=signer,
                 now=NOW,
-                out=runtime.root / "failed",
+                out=runtime.root / "duplicate-name",
             )
-        assert canonical_json(empty) == before
-        assert sha256_file(asset.local_path) == (asset.sha256, asset.size)
+        assert str(error.value) == (
+            f"packages/hd-proof-app-2-1.noarch.rpm comes from both {update.source.repository}"
+            f" ({update.source.filename}) and example/other ({other_source.source.filename});"
+            " publish one of them"
+        )
 
 
 def test_signed_upstream_rpm_installs_with_haberdasher_trust() -> None:
@@ -446,41 +454,3 @@ def test_signed_upstream_rpm_installs_with_haberdasher_trust() -> None:
             out=runtime.root / "two",
         )
         assert unchanged.outputs == () and unchanged.retained == prepared.retained
-
-
-def test_two_sources_with_one_rpm_file_name_fail_with_one_line() -> None:
-    with (
-        disposable_key() as key,
-        private_workspace() as runtime,
-        signing_session(
-            runtime, expected_fingerprint=key.fingerprint, key_file=key.key_file
-        ) as signer,
-    ):
-        first = build(runtime, "hd-proof-app", "1", "application-v1", number=1)
-        second = build(runtime, "hd-proof-app", "1", "conflicting-payload", epoch=1, number=2)
-        second = replace(second, source=replace(second.source, repository="example/other"))
-        admissions = [
-            admit(
-                rpm.inspect(asset, policy=POLICY, runtime=runtime, out=runtime.root / str(index)),
-                (),
-                compare=rpm.compare,
-                policy=POLICY,
-                runtime=runtime,
-            )
-            for index, asset in enumerate((first, second))
-        ]
-        with pytest.raises(rpm.RpmFailure) as error:
-            rpm.prepare(
-                admissions,
-                RetainedFormat("rpm", (), (), {}, ()),
-                policy=POLICY,
-                runtime=runtime,
-                signer=signer,
-                now=NOW,
-                out=runtime.root / "out",
-            )
-        assert str(error.value) == (
-            f"packages/hd-proof-app-1-1.noarch.rpm comes from both {first.source.repository}"
-            f" ({first.source.filename}) and example/other ({second.source.filename});"
-            " publish one of them"
-        )

@@ -17,7 +17,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Generator, Sequence
@@ -100,8 +99,6 @@ def owns_listener(pid: int, port: int) -> bool:
 
 
 class HttpFixture:
-    backend = "miniserve"
-
     def __init__(self, root: Path) -> None:
         self.root = root.absolute()
         safe_path(self.root, "validation")
@@ -114,9 +111,6 @@ class HttpFixture:
         with os.fdopen(descriptor, "w") as stream:
             stream.write(self._token)
         self._token_identity = self._token_path.stat()
-        self._work = Path(tempfile.mkdtemp(prefix="haberdasher-http-"))
-        self.request_log = self._work / "requests"
-        self.request_log.touch(mode=0o600)
         self._condition = threading.Condition()
         self._records: list[RequestRecord] = []
         self._seen: set[str] = set()
@@ -141,17 +135,13 @@ class HttpFixture:
             raise HttpFixtureError("Server has no listener")
         return self._port
 
-    @property
-    def log_bytes(self) -> int:
-        return self._total
-
     def _read_logs(self) -> None:
         process = self._process
         if process is None or process.stdout is None:
             return
         pending = bytearray()
         try:
-            with selectors.DefaultSelector() as selector, self.request_log.open("a") as log:
+            with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while selector.select():
                     block = os.read(process.stdout.fileno(), 65536)
@@ -188,8 +178,6 @@ class HttpFixture:
                                             0 if method == "HEAD" or status == 304 else size,
                                         )
                                     )
-                                    log.write(path + "\n")
-                                    log.flush()
                             elif b'[INFO] 127.0.0.1 "' in line:
                                 raise HttpFixtureError("Cannot parse the miniserve request log")
                         self._condition.notify_all()
@@ -358,7 +346,6 @@ class HttpFixture:
                     self._token_identity.st_ino,
                 ):
                     self._token_path.unlink()
-            shutil.rmtree(self._work)
         if self._error:
             raise HttpFixtureError(self._error)
 
@@ -368,10 +355,8 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
 
 
 @contextlib.contextmanager
-def serve(root: Path, *, backend: str = "auto") -> Generator[HttpFixture]:
+def serve(root: Path) -> Generator[HttpFixture]:
     """Serve mutable disposable files. Symlinks, uploads and deletion stay disabled."""
-    if backend not in {"auto", "miniserve"}:
-        raise ValueError("Supported HTTP backends are auto and miniserve")
     if threading.current_thread() is not threading.main_thread():
         raise HttpFixtureError("HTTP fixtures require the main thread for signal cleanup")
     fixture = HttpFixture(root)

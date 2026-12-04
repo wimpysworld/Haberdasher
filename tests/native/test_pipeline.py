@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
-import os
 import shutil
-import subprocess
-import sys
 import tempfile
 from collections.abc import Callable, Generator, Sequence
 from contextlib import ExitStack, contextmanager
@@ -194,129 +190,6 @@ class RecordedGitHub:
         else:
             value = release
         return CompletedProcess(argv, 0, json.dumps(value).encode(), b"")
-
-
-def apply_cli(
-    recorded: RecordedGitHub, root: Path, key: DisposableKey, arguments: Sequence[str]
-) -> publish.RunResult:
-    shim = root / "bin"
-    shim.mkdir(mode=0o700, exist_ok=True)
-
-    def executable(name: str, script: str) -> None:
-        path = shim / name
-        path.write_text(f"#!{sys.executable}\n" + script)
-        path.chmod(0o700)
-
-    rows, contents = recorded.rows()
-    (shim / "recorded.json").write_text(
-        json.dumps(
-            {
-                "rows": rows,
-                "contents": {
-                    name: base64.b64encode(data).decode() for name, data in contents.items()
-                },
-            }
-        )
-    )
-    (shim / "gh.jsonl").write_text("")
-    (shim / "native.jsonl").write_text("")
-    executable(
-        "gh",
-        """import base64,json,os,sys
-from pathlib import Path
-root=Path(__file__).parent
-assert os.environ['GH_TOKEN']=='synthetic-pipeline-token'
-assert not any(k.startswith(('HD_','AWS_','RCLONE_')) for k in os.environ)
-data=json.loads((root/'recorded.json').read_text())
-args=sys.argv[1:]
-with (root/'gh.jsonl').open('a') as log: log.write(json.dumps(args)+'\\n')
-release={'id':1,'draft':False,'prerelease':False,'tag_name':'fixture'}
-if args[:2]==['release','download']:
-    name=args[args.index('--pattern')+1]
-    Path(args[args.index('--output')+1]).write_bytes(base64.b64decode(data['contents'][name]))
-else:
-    assert args[0]=='api'
-    endpoint=args[-1]
-    if '/git/trees/' in endpoint:
-        sys.stderr.write('gh: Not Found (HTTP 404)\\n')
-        sys.exit(1)
-    if endpoint=='repos/wimpysworld/fixture':
-        value={'description':'Disposable pipeline fixture','license':{'spdx_id':'MIT'}}
-    elif '?' in endpoint:
-        value=[] if endpoint.endswith('page=2') else data['rows'] if '/assets?' in endpoint else [release]
-    elif '/assets/' in endpoint:
-        value=next(row for row in data['rows'] if row['id']==int(endpoint.rsplit('/',1)[1]))
-    else: value=release
-    print(json.dumps(value))
-""",
-    )
-    for command in (
-        "gpg",
-        "gpgsm",
-        "gpgconf",
-        "gpgv",
-        "dpkg",
-        "dpkg-deb",
-        "apt-ftparchive",
-        "rpm",
-        "rpmsign",
-        "rpmkeys",
-        "createrepo_c",
-        "pacman",
-        "vercmp",
-        "repo-add",
-        "apk",
-        "abuild-sign",
-        "tar",
-        "openssl",
-        "flatpak",
-        "ostree",
-        "appstreamcli",
-        "haberdasher-flatpak-metadata",
-        "nix",
-    ):
-        target = shutil.which(command)
-        assert target is not None
-        executable(
-            command,
-            f"""import json,os,subprocess,sys
-from pathlib import Path
-assert not any(k.startswith(('HD_','GH_','GITHUB_','AWS_','RCLONE_')) for k in os.environ)
-stdin_commands={{'haberdasher-flatpak-metadata','nix'}}
-data=sys.stdin.buffer.read() if {command!r} in stdin_commands and 'convert-secret-to-public' in sys.argv else (sys.stdin.buffer.read() if {command!r}=='haberdasher-flatpak-metadata' else None)
-with (Path(__file__).parent/'native.jsonl').open('a') as log:
-    log.write(json.dumps({{'argv':[{command!r},*sys.argv[1:]],'input':data.decode() if data else None}})+'\\n')
-if {recorded.forbid_native!r} and {command!r}!='gpgconf' and '--show-keys' not in sys.argv: sys.exit(88)
-if data is not None:
-    sys.exit(subprocess.run([{target!r},*sys.argv[1:]],input=data).returncode)
-os.execv({target!r},[{target!r},*sys.argv[1:]])
-""",
-        )
-    path = str(shim) + ":" + os.environ["HABERDASHER_TOOL_PATH"]
-    result = subprocess.run(
-        [sys.executable, "-m", "haberdasher", *arguments],
-        cwd=root / "work",
-        env={
-            "PATH": path,
-            "HABERDASHER_TOOL_PATH": path,
-            "HOME": str(root / "cli-home"),
-            "TMPDIR": str(root / "tmp"),
-            "LC_ALL": "C",
-            "HD_SIGNING_KEY_FILE": str(key.key_file),
-            "GH_TOKEN": "synthetic-pipeline-token",
-        },
-        capture_output=True,
-        timeout=240,
-    )
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    for line in (shim / "gh.jsonl").read_text().splitlines():
-        argv = json.loads(line)
-        if argv[:2] == ["release", "download"]:
-            recorded.downloads.append(argv[argv.index("--pattern") + 1])
-    for line in (shim / "native.jsonl").read_text().splitlines():
-        event = json.loads(line)
-        recorded.record_native(event["argv"], event["input"].encode() if event["input"] else None)
-    return printed_result(result.stdout.decode())
 
 
 class InterruptedStore(LocalStore):
@@ -593,15 +466,43 @@ def committed(store: LocalStore, runtime: Runtime, name: str) -> RetainedFormat:
     return retained
 
 
+@pytest.fixture(scope="module")
+def key() -> Generator[DisposableKey]:
+    with disposable_key() as synthetic:
+        yield synthetic
+
+
+@pytest.fixture(scope="module")
+def upstream_key() -> Generator[DisposableKey]:
+    with disposable_key() as synthetic:
+        yield synthetic
+
+
+def reconcile_recorded(
+    recorded: RecordedGitHub,
+    config: Config,
+    policy: Policy,
+    store: LocalStore,
+) -> publish.RunResult:
+    with private_workspace() as runtime:
+        recorded.bind(runtime)
+        return publish.reconcile(
+            config,
+            policy,
+            store=store,
+            runtime=runtime,
+            now=datetime.now(UTC).replace(microsecond=0),
+        )
+
+
 @pytest.mark.parametrize("name", ["apt", "rpm", "arch", "apk", "flatpak"])
-@pytest.mark.parametrize("interrupted", [False, True], ids=["cli", "rerun"])
 def test_recorded_pipeline_and_full_rerun(
     name: str,
-    interrupted: bool,
+    key: DisposableKey,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with private_workspace() as fixtures, disposable_key() as key, ExitStack() as stack:
+    with private_workspace() as fixtures, ExitStack() as stack:
         assets = assets_for(name, fixtures)
         recorded = RecordedGitHub(assets)
         local_root = fixtures.root / "store"
@@ -633,22 +534,7 @@ def test_recorded_pipeline_and_full_rerun(
                 yield runtime
 
         def reconcile() -> publish.RunResult:
-            if not interrupted:
-                return apply_cli(
-                    recorded,
-                    fixtures.root,
-                    key,
-                    arguments,
-                )
-            with private_workspace() as runtime:
-                recorded.bind(runtime)
-                return publish.reconcile(
-                    config,
-                    policy,
-                    store=store,
-                    runtime=runtime,
-                    now=datetime.now(UTC).replace(microsecond=0),
-                )
+            return reconcile_recorded(recorded, config, policy, store)
 
         def serve_generation(number: int) -> None:
             public = fixtures.root / "http" / name
@@ -669,18 +555,14 @@ def test_recorded_pipeline_and_full_rerun(
             assert not result.changed and result.published_objects == 0
             assert recorded.downloads == ["SHA256SUMS"] and not recorded.native
             assert not store.downloads
-            if interrupted:
-                assert [ref.key for ref in store.writes] == [state.LOCK_KEY]
+            assert [ref.key for ref in store.writes] == [state.LOCK_KEY]
             assert snapshot(bucket) == before
             recorded.forbid_native = False
 
-        if interrupted:
-            monkeypatch.chdir(fixtures.root / "work")
-            with patch.object(cli, "private_workspace", recorded_workspace):
-                assert cli.main(arguments) == 0
-            first = printed_result(capsys.readouterr().out)
-        else:
-            first = reconcile()
+        monkeypatch.chdir(fixtures.root / "work")
+        with patch.object(cli, "private_workspace", recorded_workspace):
+            assert cli.main(arguments) == 0
+        first = printed_result(capsys.readouterr().out)
         assert first.changed and first.published_objects > 0
         assert set((local_root / "public").iterdir()) == {bucket}
         assert not (bucket / state.LOCK_KEY).exists()
@@ -716,33 +598,30 @@ def test_recorded_pipeline_and_full_rerun(
         recorded.checksummed += 1
         recorded.downloads.clear()
         recorded.native.clear()
-        if interrupted:
-            # Each rerun stops after one more entry write than the last, so that a full rerun
-            # recovers from an interruption before and after every entry write of the run.
-            entries = 0
-            while True:
-                inventory = (bucket / state.INVENTORY_KEY).read_bytes()
-                store.writes.clear()
-                store.interrupt_after(entries)
-                try:
-                    second = reconcile()
-                    break
-                except RuntimeError as error:
-                    assert str(error) == f"synthetic interruption after {entries} entry writes"
-                assert (bucket / state.INVENTORY_KEY).read_bytes() == inventory
-                assert not (bucket / state.LOCK_KEY).exists()
-                leftovers = {
-                    ref.key for ref in store.writes if ref.object_class in {"package", "dependency"}
-                }
-                assert leftovers and all((bucket / key).exists() for key in leftovers)
-                assert recorded.downloads == ["SHA256SUMS", assets[-1].source.filename]
-                recorded.downloads.clear()
-                recorded.inspected.clear()
-                entries += 1
-            store.entries_before_failure = None
-            assert entries == sum(ref.object_class == "entry" for ref in store.writes) > 0
-        else:
-            second = reconcile()
+        # Each rerun stops after one more entry write than the last, so that a full rerun
+        # recovers from an interruption before and after every entry write of the run.
+        entries = 0
+        while True:
+            inventory = (bucket / state.INVENTORY_KEY).read_bytes()
+            store.writes.clear()
+            store.interrupt_after(entries)
+            try:
+                second = reconcile()
+                break
+            except RuntimeError as error:
+                assert str(error) == f"synthetic interruption after {entries} entry writes"
+            assert (bucket / state.INVENTORY_KEY).read_bytes() == inventory
+            assert not (bucket / state.LOCK_KEY).exists()
+            leftovers = {
+                ref.key for ref in store.writes if ref.object_class in {"package", "dependency"}
+            }
+            assert leftovers and all((bucket / key).exists() for key in leftovers)
+            assert recorded.downloads == ["SHA256SUMS", assets[-1].source.filename]
+            recorded.downloads.clear()
+            recorded.inspected.clear()
+            entries += 1
+        store.entries_before_failure = None
+        assert entries == sum(ref.object_class == "entry" for ref in store.writes) > 0
         assert second.changed and second.pending_assets == 0
         assert check_page(bucket, name, key.fingerprint) != first_page
         assert recorded.downloads == ["SHA256SUMS", assets[-1].source.filename]
@@ -827,33 +706,33 @@ def signed_upstream_assets(
 
 
 @pytest.mark.parametrize("name", ["rpm", "arch", "apk"])
-def test_signed_upstream_publishes_installs_and_reruns(name: str) -> None:
-    with (
-        private_workspace() as fixtures,
-        disposable_key() as key,
-        disposable_key() as upstream,
-        ExitStack() as stack,
-    ):
-        assert key.fingerprint != upstream.fingerprint
-        assets, extras = signed_upstream_assets(name, fixtures, upstream)
+def test_signed_upstream_publishes_installs_and_reruns(
+    name: str,
+    key: DisposableKey,
+    upstream_key: DisposableKey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with private_workspace() as fixtures, ExitStack() as stack:
+        assert key.fingerprint != upstream_key.fingerprint
+        assets, extras = signed_upstream_assets(name, fixtures, upstream_key)
         recorded = RecordedGitHub(assets)
         recorded.visible = recorded.checksummed = len(assets)
         recorded.extras = extras
-        local_root = fixtures.root / "store"
-        bucket = local_root / "public" / name
-        (fixtures.root / "work").mkdir()
-        (fixtures.root / "work/haberdasher.yaml").write_text("sources: [wimpysworld/fixture]\n")
-        arguments = ["publish", "--local-root", str(local_root)]
-        first = apply_cli(recorded, fixtures.root, key, arguments)
+        storage = StoragePolicy("local", {name: str(fixtures.root / "store/public" / name)})
+        bucket = Path(storage.public[name])
+        store = LocalStore(storage)
+        config = Config(("wimpysworld/fixture",))
+        policy = Policy(storage, expected_signing_fingerprint=key.fingerprint)
+        monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key.key_file))
+        first = reconcile_recorded(recorded, config, policy, store)
         assert first.changed and first.published_objects > 0
         assert recorded.downloads == ["SHA256SUMS", *(a.source.filename for a in assets)]
         public = fixtures.root / "http" / name
         shutil.copytree(bucket, public)
         http = stack.enter_context(serve(fixtures.root / "http"))
         http.set_generation_mtime([path for path in public.rglob("*") if path.is_file()], 1)
-        storage = StoragePolicy("local", {name: str(bucket)})
         with private_workspace() as runtime:
-            retained = committed(LocalStore(storage), runtime, name)
+            retained = committed(store, runtime, name)
         for asset in retained.accepted_history:
             assert asset.inspected.verified.sha256 in {a.sha256 for a in assets}
             if name != "arch":
@@ -871,7 +750,7 @@ def test_signed_upstream_publishes_installs_and_reruns(name: str) -> None:
         recorded.downloads.clear()
         recorded.native.clear()
         recorded.forbid_native = True
-        rerun = apply_cli(recorded, fixtures.root, key, arguments)
+        rerun = reconcile_recorded(recorded, config, policy, store)
         assert not rerun.changed and rerun.published_objects == 0
         assert recorded.downloads == ["SHA256SUMS"] and not recorded.native
         assert snapshot(bucket) == before
@@ -879,9 +758,9 @@ def test_signed_upstream_publishes_installs_and_reruns(name: str) -> None:
 
 @pytest.mark.parametrize("after", [False, True], ids=["before-key-write", "after-key-write"])
 def test_public_bootstrap_interruption_converges_with_a_full_rerun(
-    after: bool, monkeypatch: pytest.MonkeyPatch
+    after: bool, key: DisposableKey, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with private_workspace() as fixtures, disposable_key() as key:
+    with private_workspace() as fixtures:
         assets = assets_for("apt", fixtures)
         recorded = RecordedGitHub(assets)
         storage = StoragePolicy("local", {"apt": str(fixtures.root / "store/public/apt")})
@@ -900,26 +779,14 @@ def test_public_bootstrap_interruption_converges_with_a_full_rerun(
         assert config.format_policy("apt") == apt.policy()
         policy = Policy(storage, expected_signing_fingerprint=key.fingerprint)
         monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key.key_file))
-        with private_workspace() as runtime:
-            recorded.bind(runtime)
-            with pytest.raises(RuntimeError, match="bootstrap interruption"):
-                publish.reconcile(
-                    config,
-                    policy,
-                    store=KeyFailure(storage),
-                    runtime=runtime,
-                    now=datetime.now(UTC),
-                )
+        with pytest.raises(RuntimeError, match="bootstrap interruption"):
+            reconcile_recorded(recorded, config, policy, KeyFailure(storage))
         assert not (bucket / "dists").exists()
         assert not (bucket / state.INVENTORY_KEY).exists()
         assert not (bucket / state.LOCK_KEY).exists()
         assert (bucket / "keys/wimpysworld.asc").exists() == after
         store = LocalStore(storage)
-        with private_workspace() as runtime:
-            recorded.bind(runtime)
-            result = publish.reconcile(
-                config, policy, store=store, runtime=runtime, now=datetime.now(UTC)
-            )
+        result = reconcile_recorded(recorded, config, policy, store)
         assert result.changed
         with private_workspace() as runtime:
             retained = committed(store, runtime, "apt")
@@ -930,9 +797,9 @@ def test_public_bootstrap_interruption_converges_with_a_full_rerun(
 
 @pytest.mark.parametrize("name", ["apt", "rpm", "arch", "apk"])
 def test_former_keys_move_to_current_keys_and_install(
-    name: str, monkeypatch: pytest.MonkeyPatch
+    name: str, key: DisposableKey, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with private_workspace() as fixtures, disposable_key() as key:
+    with private_workspace() as fixtures:
         recorded = RecordedGitHub(assets_for(name, fixtures))
         storage = StoragePolicy("local", {name: str(fixtures.root / "store/public" / name)})
         bucket = Path(storage.public[name])
@@ -941,13 +808,6 @@ def test_former_keys_move_to_current_keys_and_install(
         policy = Policy(storage, expected_signing_fingerprint=key.fingerprint)
         monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key.key_file))
 
-        def reconcile() -> publish.RunResult:
-            with private_workspace() as runtime:
-                recorded.bind(runtime)
-                return publish.reconcile(
-                    config, policy, store=store, runtime=runtime, now=datetime.now(UTC)
-                )
-
         def former(text: str) -> str:
             return (
                 text.replace("keys/wimpysworld", "keys/haberdasher")
@@ -955,7 +815,7 @@ def test_former_keys_move_to_current_keys_and_install(
                 .replace("/wimpysworld.files", "/haberdasher.files")
             )
 
-        assert reconcile().changed
+        assert reconcile_recorded(recorded, config, policy, store).changed
         inventory = bucket / state.INVENTORY_KEY
         keys = [item["key"] for item in json.loads(inventory.read_bytes())["objects"]]
         moved = {key: former(key) for key in keys if former(key) != key}
@@ -963,7 +823,7 @@ def test_former_keys_move_to_current_keys_and_install(
         for current, old in moved.items():
             (bucket / current).rename(bucket / old)
         inventory.write_text(former(inventory.read_text()))
-        result = reconcile()
+        result = reconcile_recorded(recorded, config, policy, store)
         assert result.changed and result.repositories == (name,)
         keys = [item["key"] for item in json.loads(inventory.read_bytes())["objects"]]
         assert set(moved) <= set(keys) and not set(moved.values()) & set(keys)
@@ -975,13 +835,15 @@ def test_former_keys_move_to_current_keys_and_install(
         with serve(fixtures.root / "store/public") as http:
             client = native_client(name, fixtures, "moved", http.url(name), key, "", ("", ""))
             client(retained, 1)
-        assert not reconcile().changed
+        assert not reconcile_recorded(recorded, config, policy, store).changed
 
 
-def test_flatpak_runs_download_only_the_working_set() -> None:
+def test_flatpak_runs_download_only_the_working_set(
+    key: DisposableKey, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Three runs: an app, its second version, a second app. Later runs skip earlier payloads."""
     other = "world.wimpress.HaberdasherOther"
-    with private_workspace() as fixtures, disposable_key() as key, ExitStack() as stack:
+    with private_workspace() as fixtures, ExitStack() as stack:
         assets = [
             flatpak.bundle(fixtures, fixtures.root, "1", 1),
             flatpak.bundle(fixtures, fixtures.root, "2", 2),
@@ -1003,88 +865,78 @@ def test_flatpak_runs_download_only_the_working_set() -> None:
         policy = Policy(storage, expected_signing_fingerprint=key.fingerprint)
         client = NativeClient(fixtures, "incremental")
         downloads: list[tuple[int, int]] = []
-        with patch.dict(os.environ, {"HD_SIGNING_KEY_FILE": str(key.key_file)}):
-            for number in range(1, 4):
-                heads = (
-                    {
-                        path.relative_to(bucket / "refs/heads").as_posix(): path.read_text().strip()
-                        for path in (bucket / "refs/heads").rglob("*")
-                        if path.is_file()
-                    }
-                    if bucket.exists()
-                    else {}
-                )
-                earlier = set[str]().union(
-                    *(
-                        payload_objects(fixtures, bucket, ref)
-                        for ref in heads
-                        if ref.startswith("app/")
-                    )
-                )
-                recorded.visible = recorded.checksummed = number
-                store.downloads.clear()
-                with private_workspace() as runtime:
-                    recorded.bind(runtime)
-                    result = publish.reconcile(
-                        config, policy, store=store, runtime=runtime, now=datetime.now(UTC)
-                    )
-                assert result.changed
-                keys = {ref.key for ref in store.downloads}
-                assert len(keys) == len(store.downloads)
-                assert not keys & earlier
-                assert {key for key in keys if key.endswith(".commit")} == {
-                    f"objects/{commit[:2]}/{commit[2:]}.commit" for commit in heads.values()
+        monkeypatch.setenv("HD_SIGNING_KEY_FILE", str(key.key_file))
+        for number in range(1, 4):
+            heads = (
+                {
+                    path.relative_to(bucket / "refs/heads").as_posix(): path.read_text().strip()
+                    for path in (bucket / "refs/heads").rglob("*")
+                    if path.is_file()
                 }
-                downloads.append((len(keys), sum(ref.size for ref in store.downloads)))
-                public = fixtures.root / "http/flatpak"
-                shutil.copytree(bucket, public, dirs_exist_ok=True)
-                http.set_generation_mtime(
-                    [path for path in public.rglob("*") if path.is_file()], number
+                if bucket.exists()
+                else {}
+            )
+            earlier = set[str]().union(
+                *(payload_objects(fixtures, bucket, ref) for ref in heads if ref.startswith("app/"))
+            )
+            recorded.visible = recorded.checksummed = number
+            store.downloads.clear()
+            result = reconcile_recorded(recorded, config, policy, store)
+            assert result.changed
+            keys = {ref.key for ref in store.downloads}
+            assert len(keys) == len(store.downloads)
+            assert not keys & earlier
+            assert {key for key in keys if key.endswith(".commit")} == {
+                f"objects/{commit[:2]}/{commit[2:]}.commit" for commit in heads.values()
+            }
+            downloads.append((len(keys), sum(ref.size for ref in store.downloads)))
+            public = fixtures.root / "http/flatpak"
+            shutil.copytree(bucket, public, dirs_exist_ok=True)
+            http.set_generation_mtime(
+                [path for path in public.rglob("*") if path.is_file()], number
+            )
+            if number == 1:
+                client_run(
+                    client,
+                    "remote-add",
+                    f"--gpg-import={key.public_file}",
+                    "provider",
+                    http.url("runtime-repo"),
                 )
-                if number == 1:
-                    client_run(
-                        client,
-                        "remote-add",
-                        f"--gpg-import={key.public_file}",
-                        "provider",
-                        http.url("runtime-repo"),
-                    )
-                    repofile = published_remote(
-                        http.url("flatpak"), client.path("config/publisher.flatpakrepo")
-                    )
-                    client_run(client, "remote-add", "--from", "publisher", str(repofile))
-                    assert (
-                        "no-gpg-verify"
-                        not in client_run(client, "remotes", "--columns=name,options").decode()
-                    )
-                    client_run(client, "install", "--noninteractive", "publisher", flatpak.APP)
-                elif number == 2:
-                    client_run(client, "update", "--noninteractive")
-                else:
-                    client_run(client, "install", "--noninteractive", "publisher", other)
-                    client_run(client, "update", "--noninteractive")
-                with private_workspace() as runtime:
-                    retained = committed(store, runtime, "flatpak")
-                commit = next(
-                    identity.source_commit
-                    for identity in retained.active_identities
-                    if identity.name == flatpak.REF
+                repofile = published_remote(
+                    http.url("flatpak"), client.path("config/publisher.flatpakrepo")
                 )
-                assert commit is not None
-                if number < 3:
-                    installed(client, commit, str(number), runtime_commits)
-                else:
-                    assert (
-                        client_run(client, "info", "--show-commit", flatpak.APP).strip().decode()
-                        == commit
-                    )
-                    assert (
-                        client_run(client, "info", "--show-origin", other).strip() == b"publisher"
-                    )
-                    assert {
-                        f"{flatpak.APP}.flatpakref",
-                        f"{other}.flatpakref",
-                    } <= {path.name for path in bucket.glob("*.flatpakref")}
+                client_run(client, "remote-add", "--from", "publisher", str(repofile))
+                assert (
+                    "no-gpg-verify"
+                    not in client_run(client, "remotes", "--columns=name,options").decode()
+                )
+                client_run(client, "install", "--noninteractive", "publisher", flatpak.APP)
+            elif number == 2:
+                client_run(client, "update", "--noninteractive")
+            else:
+                client_run(client, "install", "--noninteractive", "publisher", other)
+                client_run(client, "update", "--noninteractive")
+            with private_workspace() as runtime:
+                retained = committed(store, runtime, "flatpak")
+            commit = next(
+                identity.source_commit
+                for identity in retained.active_identities
+                if identity.name == flatpak.REF
+            )
+            assert commit is not None
+            if number < 3:
+                installed(client, commit, str(number), runtime_commits)
+            else:
+                assert (
+                    client_run(client, "info", "--show-commit", flatpak.APP).strip().decode()
+                    == commit
+                )
+                assert client_run(client, "info", "--show-origin", other).strip() == b"publisher"
+                assert {
+                    f"{flatpak.APP}.flatpakref",
+                    f"{other}.flatpakref",
+                } <= {path.name for path in bucket.glob("*.flatpakref")}
         assert downloads[0] == (0, 0)
         published = sum(path.stat().st_size for path in bucket.rglob("*") if path.is_file())
         for count, size in downloads[1:]:

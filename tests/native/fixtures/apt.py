@@ -19,6 +19,7 @@ from haberdasher.core import (
     sha256_file,
 )
 from haberdasher.runtime import Runtime
+from tests.native.fixtures import copy_outputs
 from tests.support.http import set_generation_mtime
 from tests.support.native import NativeClient
 
@@ -73,14 +74,9 @@ def build(
 
 def publish(prepared: PreparedFormat, root: Path, generation: int) -> RetainedFormat:
     etags: dict[str, JSONValue] = dict(prepared.retained.metadata.get("etags", {}))  # type: ignore[arg-type]
-    paths: list[Path] = []
+    paths = copy_outputs(prepared, root)
     for output in prepared.outputs:
-        target = root / output.ref.key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, target)
-        assert sha256_file(target) == (output.ref.sha256, output.ref.size)
         etags[output.ref.key] = f"synthetic-{generation}-{output.ordinal}"
-        paths.append(target)
     set_generation_mtime(paths, generation)
     return replace(
         prepared.retained,

@@ -3,22 +3,12 @@
 from __future__ import annotations
 
 import json
-import shutil
 import struct
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
-from haberdasher.core import (
-    JSONValue,
-    PreparedFormat,
-    RetainedFormat,
-    atomic_write,
-    safe_path,
-    sha256_file,
-)
+from haberdasher.core import atomic_write, safe_path
 from haberdasher.runtime import Runtime
-from tests.support.http import set_generation_mtime
 
 # The project lock pins the nixpkgs that the development shell already holds in the store.
 PROJECT_LOCK = Path(__file__).resolve().parents[3] / "flake.lock"
@@ -146,27 +136,6 @@ def empty_flake(root: Path) -> Path:
     return root
 
 
-def publish(prepared: PreparedFormat, root: Path, generation: int = 1) -> RetainedFormat:
-    """Write prepared outputs into `root` and return updated `RetainedFormat` with synthetic ETags."""
-    etags: dict[str, JSONValue] = dict(
-        prepared.retained.metadata.get("etags", {})  # type: ignore[arg-type]
-    )
-    paths: list[Path] = []
-    for output in prepared.outputs:
-        target = root / output.ref.key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(output.local_path, target)
-        assert sha256_file(target) == (output.ref.sha256, output.ref.size)
-        etags[output.ref.key] = f'"synthetic-{generation}-{output.ordinal}"'
-        paths.append(target)
-    if paths:
-        set_generation_mtime(paths, generation)
-    return replace(
-        prepared.retained,
-        metadata={**prepared.retained.metadata, "etags": etags},
-    )
-
-
 class NixClient:
     """Isolated client store (`--store <root>`) that substitutes from a loopback HTTP binary cache."""
 
@@ -191,11 +160,7 @@ class NixClient:
         self,
         *args: str,
         check: bool = True,
-        substituters: str | None = None,
-        trusted_keys: str | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
-        sub = self.cache_url if substituters is None else substituters
-        keys = self.trusted_public_key if trusted_keys is None else trusted_keys
         argv = [
             "env",
             f"HOME={self.home}",
@@ -209,13 +174,13 @@ class NixClient:
             "0",
             "--option",
             "substituters",
-            sub,
+            self.cache_url,
             "--option",
             "extra-substituters",
             "",
             "--option",
             "trusted-public-keys",
-            keys,
+            self.trusted_public_key,
             "--option",
             "extra-trusted-public-keys",
             "",
@@ -255,14 +220,9 @@ class NixClient:
         assert proc.stdout.decode("utf-8") == expected_output + "\n"
 
     def make_writable(self) -> None:
-        make_tree_writable(self.base)
-
-
-def make_tree_writable(root: Path) -> None:
-    if not root.exists():
-        return
-    for path in (root, *root.rglob("*")):
-        if path.is_symlink():
-            continue
-        mode = path.stat().st_mode
-        path.chmod(mode | 0o200)
+        if not self.base.exists():
+            return
+        for path in (self.base, *self.base.rglob("*")):
+            if path.is_symlink():
+                continue
+            path.chmod(path.stat().st_mode | 0o200)
