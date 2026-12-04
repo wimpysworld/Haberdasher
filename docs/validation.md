@@ -57,7 +57,7 @@ Run `tests/native/test_pipeline.py` for served-key trust without production URLs
 
 `.github/workflows/check.yml` uses pinned checkout and Determinate Nix actions. It runs the same Just setup, build, test, lint, and proof path. Permissions are `contents: read`, with no persisted checkout credentials.
 
-`.github/workflows/publish.yml` has only `workflow_dispatch`. The job requires `HD_PUBLISH_ENABLED == 'true'`, the default branch, and the `publisher` environment. Concurrency does not replace the bucket locks. There is no scheduled trigger.
+`.github/workflows/publish.yml` runs on a six-hour schedule (`17 */6 * * *`) and `workflow_dispatch`. The job requires `HD_PUBLISH_ENABLED == 'true'`, the default branch, and the `publisher` environment. Concurrency does not replace the bucket locks.
 
 The workflow passes `github.token` as `GH_TOKEN` with `contents: read`. Storage variables and `HD_SIGNING_KEY` come from secrets. These inputs stay scoped to the publish step.
 
