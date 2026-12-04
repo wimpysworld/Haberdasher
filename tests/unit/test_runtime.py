@@ -188,18 +188,31 @@ def test_run_input_nonzero_and_limits(tmp_path: Path) -> None:
 
 
 def test_redact_arguments_and_error_output(tmp_path: Path) -> None:
-    runtime = Runtime(tmp_path, environ={"GH_TOKEN": "synthetic-private-value", "PATH": os.defpath})
+    runtime = Runtime(
+        tmp_path,
+        environ={
+            "GH_TOKEN": "synthetic-private-value",
+            "HD_CLOUDFLARE_S3_API_ENDPOINT": "https://acct123.r2.cloudflarestorage.com/",
+            "PATH": os.defpath,
+        },
+    )
     try:
         result = runtime.run(
             [
                 sys.executable,
                 "-c",
-                "import sys; print(sys.argv[1], file=sys.stderr)",
+                "import sys; print(sys.argv[1], sys.argv[2], sys.argv[3], file=sys.stderr)",
                 "synthetic-private-value",
+                "https://acct123.r2.cloudflarestorage.com",
+                "dial tcp: lookup acct123.r2.cloudflarestorage.com: no such host",
             ]
         )
-        assert result.stderr == b"[REDACTED]\n"
-        assert result.args[-1] == "[REDACTED]"
+        assert result.stderr == b"[REDACTED] [REDACTED] dial tcp: lookup [REDACTED]: no such host\n"
+        assert result.args[-3:] == [
+            "[REDACTED]",
+            "[REDACTED]",
+            "dial tcp: lookup [REDACTED]: no such host",
+        ]
     finally:
         runtime.close()
 

@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from types import FrameType
+from urllib.parse import urlsplit
 
 from haberdasher.core import atomic_write, safe_path
 
@@ -164,8 +165,13 @@ class Runtime:
         return env
 
     def redact(self, value: bytes) -> bytes:
-        secrets = sorted((*self._github.values(), *self._storage.values()), key=len, reverse=True)
-        for secret in secrets:
+        tokens = [*self._github.values(), *self._storage.values()]
+        endpoint = self._storage.get(STORAGE_VARIABLES[0], "")
+        if endpoint:
+            tokens.append(endpoint.rstrip("/"))
+            if host := urlsplit(endpoint).hostname:
+                tokens.append(host)
+        for secret in sorted(set(tokens), key=len, reverse=True):
             if secret:
                 value = value.replace(secret.encode(), b"[REDACTED]")
         return value
