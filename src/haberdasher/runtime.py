@@ -168,9 +168,8 @@ class Runtime:
         tokens = [*self._github.values(), *self._storage.values()]
         endpoint = self._storage.get(STORAGE_VARIABLES[0], "")
         if endpoint:
-            tokens.append(endpoint.rstrip("/"))
-            if host := urlsplit(endpoint).hostname:
-                tokens.append(host)
+            parsed = urlsplit(endpoint)
+            tokens.extend((endpoint.rstrip("/"), parsed.netloc, parsed.hostname or ""))
         for secret in sorted(set(tokens), key=len, reverse=True):
             if secret:
                 value = value.replace(secret.encode(), b"[REDACTED]")

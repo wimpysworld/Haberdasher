@@ -192,7 +192,7 @@ def test_redact_arguments_and_error_output(tmp_path: Path) -> None:
         tmp_path,
         environ={
             "GH_TOKEN": "synthetic-private-value",
-            "HD_CLOUDFLARE_S3_API_ENDPOINT": "https://acct123.r2.cloudflarestorage.com/",
+            "HD_CLOUDFLARE_S3_API_ENDPOINT": "https://Acct123.r2.cloudflarestorage.com/",
             "PATH": os.defpath,
         },
     )
@@ -201,16 +201,21 @@ def test_redact_arguments_and_error_output(tmp_path: Path) -> None:
             [
                 sys.executable,
                 "-c",
-                "import sys; print(sys.argv[1], sys.argv[2], sys.argv[3], file=sys.stderr)",
+                "import sys; print(*sys.argv[1:], file=sys.stderr)",
                 "synthetic-private-value",
-                "https://acct123.r2.cloudflarestorage.com",
+                "https://Acct123.r2.cloudflarestorage.com",
+                "dial tcp: lookup Acct123.r2.cloudflarestorage.com: no such host",
                 "dial tcp: lookup acct123.r2.cloudflarestorage.com: no such host",
             ]
         )
-        assert result.stderr == b"[REDACTED] [REDACTED] dial tcp: lookup [REDACTED]: no such host\n"
-        assert result.args[-3:] == [
+        assert (
+            result.stderr
+            == b"[REDACTED] [REDACTED] dial tcp: lookup [REDACTED]: no such host dial tcp: lookup [REDACTED]: no such host\n"
+        )
+        assert result.args[-4:] == [
             "[REDACTED]",
             "[REDACTED]",
+            "dial tcp: lookup [REDACTED]: no such host",
             "dial tcp: lookup [REDACTED]: no such host",
         ]
     finally:
