@@ -18,11 +18,11 @@
     },
     "nixpkgs_2": {
       "locked": {
-        "lastModified": 1795371335,
-        "narHash": "sha256-oa2P5WZer1A4wuhatl92JyHHEjrrOdIyuvTuI5LUi9Q=",
+        "lastModified": 1796020869,
+        "narHash": "sha256-jUnXp3BS27F5TjsJ9xoY1wd+FWLFX8XU2AI+4c2gSBo=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "619c39f6eac5d1ed6b8f073a9414baf7034b2356",
+        "rev": "7687e73ff4391c39d61e37f5628756e47bfb0cdf",
         "type": "github"
       },
       "original": {
@@ -43,11 +43,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795879919,
-        "narHash": "sha256-9j2C7TPpYYZpGnooiDUXa1Id4tkMpOBUkc+ZLeFNltE=",
+        "lastModified": 1796347388,
+        "narHash": "sha256-f1h5vizGifzv1+KTvbb4wTX0uaQedEotWCgR2xB7pzM=",
         "owner": "wimpysworld",
         "repo": "tailor",
-        "rev": "2c8d781608340e8c6b91353ee15a938c9af20df0",
+        "rev": "787d01ecd70fd37718074b1e53d2dea092c3b66e",
         "type": "github"
       },
       "original": {
