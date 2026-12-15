@@ -79,7 +79,7 @@ Local runs take the Cloudflare values from SOPS. GitHub Secrets use the same nam
 
 The RSA4096 key signs every signed format except Nix, which uses the Ed25519 key derived from it. Never commit a credential or a private key.
 
-The [publish workflow](.github/workflows/publish.yml) runs on a six-hour schedule and on manual dispatch when the repository variable `HD_PUBLISH_ENABLED` is `true`, the ref is the default branch, and the `publisher` environment allows it. One concurrency group serialises its runs.
+The [publish workflow](.github/workflows/publish.yml) runs on a six-hour schedule and on manual dispatch when the ref is the default branch and the `publisher` environment allows it. One concurrency group serialises its runs.
 
 ## Development
 
