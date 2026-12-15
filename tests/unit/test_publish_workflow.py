@@ -28,7 +28,6 @@ def test_publish_gates_and_step_inputs(workflow: dict[str, Any]) -> None:
         "cancel-in-progress": "false",
     }
     assert job["if"] == (
-        "vars.HD_PUBLISH_ENABLED == 'true' && "
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     )
     assert job["environment"] == "publisher"

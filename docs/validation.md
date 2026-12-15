@@ -57,7 +57,7 @@ Run `tests/native/test_pipeline.py` for served-key trust without production URLs
 
 `.github/workflows/check.yml` uses pinned checkout and Determinate Nix actions. Its `check` job on `ubuntu-24.04` runs the Just setup, tool check, build, test, lint, and `just proof` path. Its parallel `brew-macos` job on `macos-15` sets up the pinned Python environment and runs `tests/native/test_brew_macos.py` against host Homebrew. Permissions are `contents: read`, with no persisted checkout credentials.
 
-`.github/workflows/publish.yml` runs on a six-hour schedule (`17 */6 * * *`) and `workflow_dispatch`. The job requires `HD_PUBLISH_ENABLED == 'true'`, the default branch, and the `publisher` environment. Concurrency does not replace the bucket locks.
+`.github/workflows/publish.yml` runs on a six-hour schedule (`17 */6 * * *`) and `workflow_dispatch`. The job requires the default branch and the `publisher` environment. Concurrency does not replace the bucket locks.
 
 The workflow passes `github.token` as `GH_TOKEN` with `contents: read`. Storage variables and `HD_SIGNING_KEY` come from secrets. These inputs stay scoped to the publish step.
 
@@ -65,12 +65,12 @@ The publish step runs `just publish`. It reads sources from the committed `haber
 
 ## Production checks
 
-Keep `HD_PUBLISH_ENABLED` unset until every check in this list is done, except while you test hosted execution. Unset it again after that test. Use publisher credentials for the R2 checks, not the administration token. A read-only credential check does not prove write or CI permissions.
+Use publisher credentials for the R2 checks, not the administration token. A read-only credential check does not prove write or CI permissions.
 
 To do:
 
 - [ ] Real R2: test lock conflicts, conditional replace and delete, and exact ETags against disposable buckets.
-- [ ] Hosted execution: set the CI secrets, `HD_PUBLISH_ENABLED`, and the `publisher` environment protection, then test hosted permissions.
+- [ ] Hosted execution: set the CI secrets and the `publisher` environment protection, then test hosted permissions.
 - [ ] Public delivery: test HTTPS, content types, cache headers, delayed clients, and split entry/signature reads on the live domains.
 - [ ] Distribution clients: test official images for each format, including `arm64` APT and `aarch64` packages, separately from the pinned Nix clients.
 - [ ] Repository pages: test the page commands on official images. The `zypper` steps are untested, because nixpkgs has no `zypper`. The Arch `pacman-key --add` and `--lsign-key` steps and the RPM `rpm -e gpg-pubkey-87db88e0` step were checked only in disposable directories.
