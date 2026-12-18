@@ -43,11 +43,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796347388,
-        "narHash": "sha256-f1h5vizGifzv1+KTvbb4wTX0uaQedEotWCgR2xB7pzM=",
+        "lastModified": 1796642067,
+        "narHash": "sha256-x0fPVXIa/qk4K19mvAzQzVzogqf2N73WqvVnyVSwjzs=",
         "owner": "wimpysworld",
         "repo": "tailor",
-        "rev": "787d01ecd70fd37718074b1e53d2dea092c3b66e",
+        "rev": "3dfe0879d9d033244c76f69342a400f5382fc4b6",
         "type": "github"
       },
       "original": {
