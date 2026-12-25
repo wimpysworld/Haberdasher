@@ -5,6 +5,7 @@ sources:
   - linuxmatters/jive-vocals
   - linuxmatters/jive-encoder
   - linuxmatters/jive-visualiser
+  - linuxmatters/jive-studio
   - wimpysworld/ia-get
   - wimpysworld/nyala
   - wimpysworld/hue-jackman
