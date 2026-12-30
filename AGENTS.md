@@ -92,6 +92,7 @@ Haberdasher publishes prebuilt packages from the GitHub releases of the owner's 
   Plain `.tar.gz` assets stay ignored so GoReleaser archives remain skipped.
   Bare binaries carry no package metadata, so the cask name comes from the asset name and the version from the release tag.
   Take each cask architecture from the Mach-O header, never from the file name.
+  When a release holds an app and a bare binary of one tool, publish the app only, and link the executable inside it as the command.
   Remove the quarantine attribute in each cask's `postflight_steps` until the projects sign and notarise with a Developer ID.
   Verify native Homebrew formula and cask installation on macOS with `tests/native/test_brew_macos.py`.
 - For Scoop, publish Windows bare `.exe` files and `.zip` files that hold one `.exe`, mirrored into the bucket.

@@ -22,6 +22,7 @@ from haberdasher.storage import LocalStore
 from tests.native.test_brew import REPOSITORY, GitHub
 from tests.support.http import serve
 from tests.support.keys import disposable_key
+from tests.unit.test_brew import app_zip
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS native Homebrew test")
 
@@ -104,12 +105,15 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
             monkeypatch.setitem(
                 brew.PUBLIC, "brew", ("haberdasher-brew", http.url("brew").rstrip("/"))
             )
+            app = app_zip(fixtures.root / "app.zip", "Sample App.app", macho_bytes)
             github = GitHub(
                 {
                     "sample-tool-1.0.0.homebrew.tar.gz": _formula_tarball(
                         "sample-tool", "1.0.0", SAMPLE_FORMULA
                     ),
                     "sample-bin-macos-universal": macho_bytes,
+                    "sample-app-macos-universal": macho_bytes + b"bare",
+                    "sample-app-1.0.0-macos.zip": app.read_bytes(),
                 }
             )
             storage = StoragePolicy("local", {"brew": str(public_root / "brew")})
@@ -125,7 +129,7 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
                     runtime=runtime,
                     now=datetime(2026, 11, 11, tzinfo=UTC),
                 )
-            assert result.packages == 2 and result.repositories == ("brew",)
+            assert result.packages == 3 and result.repositories == ("brew",)
 
             try:
                 run_brew("tap", tap, http.url("brew/tap.git"))
@@ -156,8 +160,14 @@ def test_native_homebrew_installs_formula_and_cask(monkeypatch: pytest.MonkeyPat
                 )
                 assert cask_exec.returncode == 0
                 run_brew("uninstall", "--cask", "sample-bin")
+
+                run_brew("install", "--cask", f"{tap}/sample-app")
+                command = brew_prefix / "bin" / "sample-app"
+                assert command.resolve().parts[-4:] == ("Sample App.app", "Contents", "MacOS", "X")
+                subprocess.run([str(command)], check=True, capture_output=True)
+                run_brew("uninstall", "--cask", "sample-app")
             finally:
                 run_brew("uninstall", "--force", "sample-tool", check=False)
-                run_brew("uninstall", "--cask", "--force", "sample-bin", check=False)
+                run_brew("uninstall", "--cask", "--force", "sample-bin", "sample-app", check=False)
                 run_brew("untrust", tap, check=False)
                 run_brew("untap", "--force", tap, check=False)

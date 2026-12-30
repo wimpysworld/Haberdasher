@@ -477,6 +477,14 @@ def inspect_new(
             if rejected is not None:
                 rejected.add(verified.sha256)
             step(report, name, f"skipped {error}")
+    if name == "brew":
+        from haberdasher.formats import brew
+
+        inspected, dropped = brew.pair(inspected)
+        for item in dropped:
+            if rejected is not None:
+                rejected.add(item.verified.sha256)
+            step(report, name, f"skipped {item.verified.source.filename}: the app replaces it")
     return inspected
 
 

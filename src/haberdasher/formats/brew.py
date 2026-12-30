@@ -9,6 +9,7 @@ import tarfile
 import zipfile
 import zlib
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -58,21 +59,21 @@ def macho_architectures(header: bytes) -> tuple[str, ...]:
     return ()
 
 
-def zip_app(path: Path) -> tuple[str, tuple[str, ...]]:
-    """The one top-level app bundle of a zip file and the architectures of its executable."""
+def zip_app(path: Path) -> tuple[str, str, tuple[str, ...]]:
+    """The one top-level app bundle of a zip file, its executable, and the architectures of it."""
     try:
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
             tops = {name.split("/", 1)[0] for name in names}
             app = next(iter(tops)) if len(tops) == 1 else ""
             if not app.endswith(".app") or not any(name.startswith(f"{app}/") for name in names):
-                return "", ()
+                return "", "", ()
             plist = archive.getinfo(f"{app}/Contents/Info.plist")
             if plist.file_size > MAX_PLIST:
-                return "", ()
+                return "", "", ()
             executable = plistlib.loads(archive.read(plist)).get("CFBundleExecutable")
             if not isinstance(executable, str) or not executable or "/" in executable:
-                return "", ()
+                return "", "", ()
             with archive.open(f"{app}/Contents/MacOS/{executable}") as stream:
                 header = stream.read(4096)
     except (
@@ -83,8 +84,8 @@ def zip_app(path: Path) -> tuple[str, tuple[str, ...]]:
         NotImplementedError,
         RuntimeError,
     ):
-        return "", ()
-    return app, macho_architectures(header)
+        return "", "", ()
+    return app, f"{app}/Contents/MacOS/{executable}", macho_architectures(header)
 
 
 def _formula_class(name: str) -> str:
@@ -178,7 +179,7 @@ def inspect(
         )
     app = ""
     if filename.endswith(".zip"):
-        app, architectures = zip_app(asset.local_path)
+        app, _, architectures = zip_app(asset.local_path)
         if not app:
             raise UnsupportedAsset(f"{filename}: not a zip file of one macOS app")
     else:
@@ -199,6 +200,31 @@ def inspect(
     return InspectedAsset(
         asset, NativeIdentity("brew", name, architecture, version(tag)), metadata, {}, "unsigned"
     )
+
+
+def pair(items: Sequence[InspectedAsset]) -> tuple[list[InspectedAsset], list[InspectedAsset]]:
+    """The assets to publish, and the bare binaries that an app of the same release replaces.
+
+    An app and a bare binary of one tool have the same identity, so one cask installs the app and
+    links the executable inside it as the command.
+    """
+
+    def identity(item: InspectedAsset) -> tuple[str, NativeIdentity]:
+        return item.verified.source.repository, item.identity
+
+    casks = [item for item in items if not is_formula(item)]
+    apps = {identity(item) for item in casks if item.metadata.get("app")}
+    dropped = [item for item in casks if not item.metadata.get("app") and identity(item) in apps]
+    commands = {identity(item) for item in dropped}
+    kept: list[InspectedAsset] = []
+    for item in items:
+        if item in dropped:
+            continue
+        if item.metadata.get("app") and identity(item) in commands:
+            _, executable, _ = zip_app(item.verified.local_path)
+            item = replace(item, metadata={**item.metadata, "binary": executable})
+        kept.append(item)
+    return kept, dropped
 
 
 def _ruby(value: str) -> str:
@@ -245,6 +271,9 @@ def cask(items: Sequence[InspectedAsset]) -> str:
         lines += ["", f"  depends_on arch: :{'arm64' if only == 'arm' else 'intel'}"]
     if app:
         lines += ["", f"  app {_ruby(app)}"]
+        command = first.metadata.get("binary")
+        if isinstance(command, str):
+            lines.append(f'  binary "#{{appdir}}/{_ruby(command)[1:-1]}", target: {_ruby(name)}')
     elif universal is not None:
         lines += ["", binary(universal, "  ")]
     target = f"{{{{appdir}}}}/{app}" if app else "{{staged_path}}"
