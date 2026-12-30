@@ -68,9 +68,14 @@ def test_macho_architectures_come_from_the_header(header: bytes, expected: tuple
 
 
 def test_zip_app_reads_the_bundle_executable(tmp_path: Path) -> None:
-    assert brew.zip_app(app_zip(tmp_path / "a.zip")) == ("Sidra.app", ("arm",))
+    assert brew.zip_app(app_zip(tmp_path / "a.zip")) == (
+        "Sidra.app",
+        "Sidra.app/Contents/MacOS/X",
+        ("arm",),
+    )
     assert brew.zip_app(app_zip(tmp_path / "b.zip", header=fat(ARM, INTEL))) == (
         "Sidra.app",
+        "Sidra.app/Contents/MacOS/X",
         ("arm", "intel"),
     )
     two = app_zip(tmp_path / "c.zip")
@@ -81,7 +86,7 @@ def test_zip_app_reads_the_bundle_executable(tmp_path: Path) -> None:
         archive.writestr("tool/readme.txt", b"text")
     (tmp_path / "e.zip").write_bytes(b"not a zip")
     for name in ("c.zip", "d.zip", "e.zip"):
-        assert brew.zip_app(tmp_path / name) == ("", ())
+        assert brew.zip_app(tmp_path / name) == ("", "", ())
 
 
 def test_token_and_version_derivation() -> None:

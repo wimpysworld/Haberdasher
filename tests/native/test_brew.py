@@ -122,6 +122,7 @@ def test_publish_serves_a_tap_that_git_clones_over_http(
                 "tool-darwin-arm64": thin(ARM),
                 "tool-darwin-amd64": thin(INTEL),
                 "tool-linux-amd64": b"\x7fELF" + bytes(60),
+                "sidra-darwin-arm64": thin(ARM) + b"bare",
                 "Sidra-1.0.0-mac-arm64.zip": app,
                 "sprout-tool-1.0.0.homebrew.tar.gz": formula_v1,
                 "plain-archive-1.0.0.tar.gz": b"ignored tarball",
@@ -153,9 +154,13 @@ def test_publish_serves_a_tap_that_git_clones_over_http(
             p.name for p in bucket.iterdir()
         }
 
+        assert not (bucket / "sidra/1.0.0/sidra-darwin-arm64").exists()
+        github.downloads.clear()
+
         before = {path: path.read_bytes() for path in bucket.rglob("*") if path.is_file()}
         unchanged = reconcile(datetime(2026, 11, 12, tzinfo=UTC))
         assert not unchanged.changed
+        assert "sidra-darwin-arm64" not in github.downloads
         assert {path: path.read_bytes() for path in bucket.rglob("*") if path.is_file()} == before
 
         clone = tmp_path / "clone"
@@ -171,7 +176,10 @@ def test_publish_serves_a_tap_that_git_clones_over_http(
         assert '    url "https://brew.wimpys.world/tool/1.0.0/tool-darwin-arm64"\n' in tool
         assert '  desc "A fixture tool"\n' in tool and "depends_on" not in tool
         sidra = (clone / "Casks/sidra.rb").read_text()
-        assert '  app "Sidra.app"\n' in sidra and "  depends_on arch: :arm64\n" in sidra
+        assert (
+            '  app "Sidra.app"\n  binary "#{appdir}/Sidra.app/Contents/MacOS/X", target: "sidra"\n'
+        ) in sidra
+        assert "  depends_on arch: :arm64\n" in sidra
         sprout = (clone / "Formula/sprout-tool.rb").read_text()
         assert (
             '  url "https://brew.wimpys.world/sprout-tool/1.0.0/'
